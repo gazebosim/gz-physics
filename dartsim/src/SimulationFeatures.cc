@@ -128,12 +128,10 @@ void SimulationFeatures::WorldForwardStep(
       if (freeJoint &&
           joint->getActuatorType() == dart::dynamics::Joint::ACCELERATION)
       {
-        // Zero classical acceleration requires a nonzero body spatial
-        // acceleration when the link translates and rotates simultaneously.
-        const Eigen::Vector6d velocity = freeJoint->getVelocities();
-        Eigen::Vector6d command = Eigen::Vector6d::Zero();
-        command.tail<3>() = -velocity.head<3>().cross(velocity.tail<3>());
-        freeJoint->setCommands(command);
+        // Let DART convert zero classical acceleration to joint coordinates.
+        freeJoint->setAngularAcceleration(Eigen::Vector3d::Zero());
+        freeJoint->setLinearAcceleration(Eigen::Vector3d::Zero());
+        freeJoint->setCommands(freeJoint->getAccelerations());
         continue;
       }
 
