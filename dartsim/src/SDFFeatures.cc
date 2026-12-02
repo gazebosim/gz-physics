@@ -732,11 +732,6 @@ Identity SDFFeatures::ConstructSdfLink(
   // TODO(MXG): Consider adding a UUID to this joint name in order to avoid any
   // potential (albeit unlikely) name collisions.
 
-  if (_sdfLink.Kinematic())
-  {
-    jointProperties.mActuatorType = dart::dynamics::Joint::ACCELERATION;
-  }
-
   // Note: When constructing a link from this function, we always instantiate
   // it as a standalone free body within the model. If it should have any joint
   // constraints, those will be added later.
@@ -765,6 +760,8 @@ Identity SDFFeatures::ConstructSdfLink(
       world->getName(),
       ::sdf::JoinName(modelInfo.model->getName(), bn->getName()));
   const std::size_t linkID = this->AddLink(bn, fullName, _modelID, sdfInertia);
+  if (_sdfLink.Kinematic())
+    this->SetLinkKinematicMode(this->links.at(linkID).get(), true);
 
   auto linkIdentity = this->GenerateIdentity(linkID, this->links.at(linkID));
 

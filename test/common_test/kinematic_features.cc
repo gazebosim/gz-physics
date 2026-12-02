@@ -283,35 +283,31 @@ TYPED_TEST(KinematicFeaturesTest, LinkFrameSemanticsPose)
   }
 }
 
-using SdfKinematicFeaturesList = gz::physics::FeatureList<
+using SetKinematicFeaturesList = gz::physics::FeatureList<
   gz::physics::sdf::ConstructSdfModel,
   gz::physics::sdf::ConstructSdfWorld,
   gz::physics::FindFreeGroupFeature,
   gz::physics::ForwardStep,
   gz::physics::GetLinkFromModel,
   gz::physics::GetModelFromWorld,
+  gz::physics::GetJointFromModel,
+  gz::physics::GetBasicJointState,
+  gz::physics::SetBasicJointState,
+  gz::physics::KinematicLink,
   gz::physics::LinkFrameSemantics,
   gz::physics::SetFreeGroupWorldVelocity
->;
-
-using SetKinematicFeaturesList = gz::physics::FeatureList<
-  SdfKinematicFeaturesList,
-  gz::physics::KinematicLink
 >;
 
 using SetKinematicTestFeaturesList =
   KinematicFeaturesTest<SetKinematicFeaturesList>;
 
-using SdfKinematicTestFeaturesList =
-  KinematicFeaturesTest<SdfKinematicFeaturesList>;
-
-TEST_F(SdfKinematicTestFeaturesList, SetFalseKinematic)
+TEST_F(SetKinematicTestFeaturesList, SetFalseKinematic)
 {
   for (const std::string &name : this->pluginNames)
   {
     SCOPED_TRACE(name);
     gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
-    auto engine = gz::physics::RequestEngine3d<SdfKinematicFeaturesList>::
+    auto engine = gz::physics::RequestEngine3d<SetKinematicFeaturesList>::
         From(plugin);
     ASSERT_NE(nullptr, engine);
 
@@ -346,6 +342,7 @@ TEST_F(SdfKinematicTestFeaturesList, SetFalseKinematic)
     ASSERT_NE(nullptr, model);
     auto link = model->GetLink("link");
     ASSERT_NE(nullptr, link);
+    EXPECT_FALSE(link->GetKinematic());
 
     const gz::math::Pose3d initialPose(0, 0, 5, 0, 0, 0);
     auto frameData = link->FrameDataRelativeToWorld();
@@ -381,13 +378,13 @@ TEST_F(SdfKinematicTestFeaturesList, SetFalseKinematic)
   }
 }
 
-TEST_F(SdfKinematicTestFeaturesList, SetTrueKinematic)
+TEST_F(SetKinematicTestFeaturesList, SetTrueKinematic)
 {
   for (const std::string &name : this->pluginNames)
   {
     SCOPED_TRACE(name);
     gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
-    auto engine = gz::physics::RequestEngine3d<SdfKinematicFeaturesList>::
+    auto engine = gz::physics::RequestEngine3d<SetKinematicFeaturesList>::
         From(plugin);
     ASSERT_NE(nullptr, engine);
 
@@ -411,6 +408,25 @@ TEST_F(SdfKinematicTestFeaturesList, SetTrueKinematic)
             </geometry>
           </collision>
         </link>
+        <link name="child">
+          <pose>1 0 0 0 0 0</pose>
+          <kinematic>true</kinematic>
+          <collision name="collision">
+            <geometry>
+              <box>
+                <size>0.5 0.5 0.5</size>
+              </box>
+            </geometry>
+          </collision>
+        </link>
+        <joint name="joint" type="revolute">
+          <pose>-1 0 0 0 0 0</pose>
+          <parent>link</parent>
+          <child>child</child>
+          <axis>
+            <xyz>0 0 1</xyz>
+          </axis>
+        </joint>
       </model>
     </sdf>)";
 
@@ -422,6 +438,12 @@ TEST_F(SdfKinematicTestFeaturesList, SetTrueKinematic)
     ASSERT_NE(nullptr, model);
     auto link = model->GetLink("link");
     ASSERT_NE(nullptr, link);
+    EXPECT_TRUE(link->GetKinematic());
+    auto child = model->GetLink("child");
+    ASSERT_NE(nullptr, child);
+    EXPECT_TRUE(child->GetKinematic());
+    auto joint = model->GetJoint("joint");
+    ASSERT_NE(nullptr, joint);
 
     const gz::math::Pose3d initialPose(0, 0, 5, 0, 0, 0);
     auto frameData = link->FrameDataRelativeToWorld();
@@ -430,6 +452,10 @@ TEST_F(SdfKinematicTestFeaturesList, SetTrueKinematic)
               gz::math::eigen3::convert(frameData.linearVelocity));
     EXPECT_EQ(gz::math::Vector3d::Zero,
               gz::math::eigen3::convert(frameData.angularVelocity));
+    const gz::math::Pose3d childOffset(1, 0, 0, 0, 0, 0);
+    EXPECT_EQ(initialPose * childOffset,
+              gz::math::eigen3::convert(
+                  child->FrameDataRelativeToWorld().pose));
 
     const double time = 1.0;
     const double stepSize = 0.001;
@@ -449,6 +475,9 @@ TEST_F(SdfKinematicTestFeaturesList, SetTrueKinematic)
               gz::math::eigen3::convert(frameData.linearVelocity));
     EXPECT_EQ(gz::math::Vector3d::Zero,
               gz::math::eigen3::convert(frameData.angularVelocity));
+    EXPECT_EQ(initialPose * childOffset,
+              gz::math::eigen3::convert(
+                  child->FrameDataRelativeToWorld().pose));
 
     auto freeGroup = link->FindFreeGroup();
     ASSERT_NE(nullptr, freeGroup);
@@ -469,22 +498,53 @@ TEST_F(SdfKinematicTestFeaturesList, SetTrueKinematic)
         Equal(cmdLinVel, 1e-6));
     EXPECT_EQ(gz::math::Vector3d::Zero,
               gz::math::eigen3::convert(frameData.angularVelocity));
+    EXPECT_EQ(translatedPose * childOffset,
+              gz::math::eigen3::convert(
+                  child->FrameDataRelativeToWorld().pose));
 
-    freeGroup->SetWorldLinearVelocity(Eigen::Vector3d::Zero());
+    // Both commands must persist in world coordinates while the base rotates.
+    freeGroup->SetWorldLinearVelocity(gz::math::eigen3::convert(cmdLinVel));
     freeGroup->SetWorldAngularVelocity(gz::math::eigen3::convert(cmdAngVel));
     for (std::size_t i = 0; i < steps; ++i)
       world->Step(output, state, input);
 
     frameData = link->FrameDataRelativeToWorld();
     const auto finalPose = gz::math::eigen3::convert(frameData.pose);
-    EXPECT_TRUE(finalPose.Pos().Equal(translatedPose.Pos(), 1e-2));
+    EXPECT_TRUE(finalPose.Pos().Equal(
+        translatedPose.Pos() + cmdLinVel * time, 1e-2));
     EXPECT_NEAR(0.0, finalPose.Rot().Roll(), 1e-2);
     EXPECT_NEAR(0.0, finalPose.Rot().Pitch(), 1e-2);
     EXPECT_NEAR(cmdAngVel.Z() * time, finalPose.Rot().Yaw(), 1e-2);
     EXPECT_TRUE(gz::math::eigen3::convert(frameData.linearVelocity).
-        Equal(gz::math::Vector3d::Zero, 1e-6));
+        Equal(cmdLinVel, 1e-2));
     EXPECT_TRUE(gz::math::eigen3::convert(frameData.angularVelocity).
         Equal(cmdAngVel, 1e-6));
+    auto childData = child->FrameDataRelativeToWorld();
+    EXPECT_EQ(finalPose * childOffset,
+              gz::math::eigen3::convert(childData.pose));
+    EXPECT_TRUE(gz::physics::test::Equal(frameData.angularVelocity,
+        childData.angularVelocity, 1e-3));
+    const Eigen::Vector3d expectedChildVel = frameData.linearVelocity +
+        frameData.angularVelocity.cross(
+            childData.pose.translation() - frameData.pose.translation());
+    EXPECT_TRUE(gz::physics::test::Equal(expectedChildVel,
+        childData.linearVelocity, 1e-3));
+
+    // A joint command must move the child without disturbing the base.
+    freeGroup->SetWorldLinearVelocity(Eigen::Vector3d::Zero());
+    freeGroup->SetWorldAngularVelocity(Eigen::Vector3d::Zero());
+    joint->SetVelocity(0, 0.5);
+    for (std::size_t i = 0; i < steps; ++i)
+      world->Step(output, state, input);
+
+    EXPECT_NEAR(0.5 * time, joint->GetPosition(0), 1e-2);
+    EXPECT_NEAR(0.5, joint->GetVelocity(0), 1e-3);
+    EXPECT_EQ(finalPose,
+              gz::math::eigen3::convert(link->FrameDataRelativeToWorld().pose));
+    const auto expectedChildPose = finalPose *
+        gz::math::Pose3d(0, 0, 0, 0, 0, 0.5 * time) * childOffset;
+    childData = child->FrameDataRelativeToWorld();
+    EXPECT_EQ(expectedChildPose, gz::math::eigen3::convert(childData.pose));
   }
 }
 
