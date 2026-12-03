@@ -15,6 +15,8 @@
  *
 */
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -26,6 +28,9 @@
 #include <gz/common/Console.hh>
 
 #include <BulletCollision/CollisionDispatch/btCollisionWorld.h>
+#include <BulletCollision/CollisionShapes/btBoxShape.h>
+#include <BulletCollision/CollisionShapes/btCylinderShape.h>
+#include <BulletCollision/CollisionShapes/btSphereShape.h>
 #include <LinearMath/btAabbUtil2.h>
 
 #include <gz/common/Profiler.hh>
@@ -408,6 +413,222 @@ class ClosestOnObjectRayResultCallback
   }
 };
 
+/// \brief Exact ray test against a box, a sphere or a Z cylinder: the
+/// shapes DART uses for SDF boxes, spheres, cylinders and planes (a large
+/// box). Bullet's own test casts a point at each convex shape with an
+/// iterative GJK, which was most of the cost of a CPU lidar, and is
+/// approximate (see ClosestOnObjectRayResultCallback).
+/// Like Bullet's, it ignores a shape the ray starts in, or within 1 cm of:
+/// lidar rays start inside, or at, their robot's collision boxes.
+/// \param[in] _object Object to test
+/// \param[in] _from Start of the ray, world frame
+/// \param[in] _to End of the ray, world frame
+/// \param[out] _fraction Fraction of the ray at the hit, if any
+/// \param[out] _normal Normal at the hit, world frame, if any
+/// \return 1 for a hit, 0 for a miss, -1 for another type of shape (not
+/// tested)
+static int ExactRayTest(const btCollisionObject *_object,
+    const btVector3 &_from, const btVector3 &_to,
+    btScalar &_fraction, btVector3 &_normal)
+{
+  const btCollisionShape *shape = _object->getCollisionShape();
+  const int type = shape->getShapeType();
+  if (type != BOX_SHAPE_PROXYTYPE && type != SPHERE_SHAPE_PROXYTYPE &&
+      (type != CYLINDER_SHAPE_PROXYTYPE ||
+       static_cast<const btCylinderShape *>(shape)->getUpAxis() != 2))
+  {
+    return -1;
+  }
+
+  constexpr btScalar kTolerance = 0.01;
+  const btTransform &tf = _object->getWorldTransform();
+  // The ray in the shape's frame: o + t d, t in [0, 1]
+  const btVector3 o = tf.invXform(_from);
+  const btVector3 d = tf.invXform(_to) - o;
+  // Entry into the shape: the latest entry into the slabs, sphere or tube
+  // that make it up, before the earliest exit
+  btScalar enter = -BT_LARGE_FLOAT;
+  btScalar exit = BT_LARGE_FLOAT;
+  btVector3 n(0, 0, 0);
+
+  // Entry and exit of the slab |o[_i] + t d[_i]| <= _h, false if missed
+  auto slab = [&](int _i, btScalar _h, bool &_entered)
+  {
+    _entered = false;
+    if (btFabs(d[_i]) < SIMD_EPSILON)
+      return btFabs(o[_i]) <= _h;
+    btScalar t1 = (-_h - o[_i]) / d[_i];
+    btScalar t2 = (_h - o[_i]) / d[_i];
+    if (t1 > t2)
+      std::swap(t1, t2);
+    if (t1 > enter)
+    {
+      enter = t1;
+      _entered = true;
+    }
+    exit = std::min(exit, t2);
+    return true;
+  };
+
+  if (type == BOX_SHAPE_PROXYTYPE)
+  {
+    const btVector3 h =
+        static_cast<const btBoxShape *>(shape)->getHalfExtentsWithMargin();
+    if (btFabs(o.x()) <= h.x() + kTolerance &&
+        btFabs(o.y()) <= h.y() + kTolerance &&
+        btFabs(o.z()) <= h.z() + kTolerance)
+    {
+      return 0;
+    }
+    for (int i = 0; i < 3; ++i)
+    {
+      bool entered;
+      if (!slab(i, h[i], entered))
+        return 0;
+      if (entered)
+      {
+        n.setZero();
+        n[i] = d[i] > 0 ? -1 : 1;
+      }
+    }
+  }
+  else
+  {
+    // Sphere: |o + t d| = r. Cylinder: the tube x^2 + y^2 = r^2, between
+    // the slab of its caps.
+    const bool sphere = type == SPHERE_SHAPE_PROXYTYPE;
+    btScalar r;
+    btScalar a, b, c;
+    if (sphere)
+    {
+      r = static_cast<const btSphereShape *>(shape)->getRadius();
+      if (o.length2() <= (r + kTolerance) * (r + kTolerance))
+        return 0;
+      a = d.length2();
+      b = o.dot(d);
+      c = o.length2() - r * r;
+    }
+    else
+    {
+      const btVector3 h = static_cast<const btCylinderShape *>(shape)
+          ->getHalfExtentsWithMargin();
+      r = h.x();
+      if (o.x() * o.x() + o.y() * o.y() <=
+              (r + kTolerance) * (r + kTolerance) &&
+          btFabs(o.z()) <= h.z() + kTolerance)
+      {
+        return 0;
+      }
+      bool entered;
+      if (!slab(2, h.z(), entered))
+        return 0;
+      if (entered)
+        n = btVector3(0, 0, d.z() > 0 ? -1 : 1);
+      a = d.x() * d.x() + d.y() * d.y();
+      b = o.x() * d.x() + o.y() * d.y();
+      c = o.x() * o.x() + o.y() * o.y() - r * r;
+    }
+    if (a < SIMD_EPSILON)
+    {
+      // Along the cylinder's axis: inside the tube or not
+      if (sphere || c > 0)
+        return 0;
+    }
+    else
+    {
+      const btScalar disc = b * b - a * c;
+      if (disc < 0)
+        return 0;
+      const btScalar root = btSqrt(disc);
+      const btScalar t1 = (-b - root) / a;
+      if (t1 > enter)
+      {
+        enter = t1;
+        n = o + d * t1;
+        if (!sphere)
+          n.setZ(0);
+        n.normalize();
+      }
+      exit = std::min(exit, (-b + root) / a);
+    }
+  }
+
+  if (enter > exit || enter < 0 || enter > 1)
+    return 0;
+  _fraction = enter;
+  _normal = tf.getBasis() * n;
+  return 1;
+}
+
+/// \brief Ray test of one ray: Bullet's broadphase calls process() for each
+/// object whose bounding box the ray crosses. Unlike btCollisionWorld's own
+/// ray test, it skips the objects whose box the ray enters only beyond the
+/// closest hit so far, and tests boxes, spheres and Z cylinders exactly.
+class RayTest : public btBroadphaseRayCallback
+{
+  /// \brief Constructor
+  /// \param[in] _result Ray (from, to) and closest hit
+  public: explicit RayTest(btCollisionWorld::ClosestRayResultCallback &_result)
+    : result(_result)
+  {
+    // As btCollisionWorld::rayTest: unit direction, lengths in metres
+    btVector3 dir = _result.m_rayToWorld - _result.m_rayFromWorld;
+    this->m_lambda_max = dir.length();
+    dir /= this->m_lambda_max;
+    for (int i = 0; i < 3; ++i)
+    {
+      this->m_rayDirectionInverse[i] = std::fpclassify(dir[i]) == FP_ZERO ?
+          btScalar(BT_LARGE_FLOAT) : 1 / dir[i];
+      this->m_signs[i] = this->m_rayDirectionInverse[i] < 0;
+    }
+    this->from.setIdentity();
+    this->from.setOrigin(_result.m_rayFromWorld);
+    this->to.setIdentity();
+    this->to.setOrigin(_result.m_rayToWorld);
+  }
+
+  // Documentation inherited
+  public: bool process(const btBroadphaseProxy *_proxy) override
+  {
+    auto *object = static_cast<btCollisionObject *>(_proxy->m_clientObject);
+    if (!this->result.needsCollision(object->getBroadphaseHandle()))
+      return true;
+
+    const btVector3 bounds[2] = {_proxy->m_aabbMin, _proxy->m_aabbMax};
+    btScalar enter;
+    if (!btRayAabb2(this->result.m_rayFromWorld, this->m_rayDirectionInverse,
+            this->m_signs, bounds, enter, 0,
+            this->m_lambda_max * this->result.m_closestHitFraction))
+    {
+      return true;
+    }
+
+    btScalar fraction;
+    btVector3 normal;
+    const int hit = ExactRayTest(object, this->result.m_rayFromWorld,
+        this->result.m_rayToWorld, fraction, normal);
+    if (hit < 0)
+    {
+      btCollisionWorld::rayTestSingle(this->from, this->to, object,
+          object->getCollisionShape(), object->getWorldTransform(),
+          this->result);
+    }
+    else if (hit > 0 && fraction < this->result.m_closestHitFraction)
+    {
+      btCollisionWorld::LocalRayResult local(object, nullptr, normal,
+          fraction);
+      this->result.addSingleResult(local, true);
+    }
+    return true;
+  }
+
+  /// \brief Ray and closest hit
+  private: btCollisionWorld::ClosestRayResultCallback &result;
+
+  /// \brief Start and end of the ray, for Bullet's own test
+  private: btTransform from, to;
+};
+
 /// \brief Exposes BulletCollisionGroup::getBulletCollisionWorld() which
 /// is protected in the base class.
 class GzBulletCollisionGroup : public dart::collision::BulletCollisionGroup
@@ -416,7 +637,7 @@ class GzBulletCollisionGroup : public dart::collision::BulletCollisionGroup
       const dart::collision::CollisionDetectorPtr &_detector);
 
   /// \brief Return the underlying btCollisionWorld
-  public: const btCollisionWorld *getCollisionWorld() const;
+  public: btCollisionWorld *getCollisionWorld();
 };
 
 /////////////////////////////////////////////////
@@ -427,7 +648,7 @@ GzBulletCollisionGroup::GzBulletCollisionGroup(
 }
 
 /////////////////////////////////////////////////
-const btCollisionWorld *GzBulletCollisionGroup::getCollisionWorld() const
+btCollisionWorld *GzBulletCollisionGroup::getCollisionWorld()
 {
   // getBulletCollisionWorld() is protected in BulletCollisionGroup.
   return this->getBulletCollisionWorld();
@@ -495,7 +716,7 @@ bool GzBulletCollisionDetector::BatchRaycast(
   if (!gzGroup)
     return false;
 
-  const btCollisionWorld *btWorld = gzGroup->getCollisionWorld();
+  btCollisionWorld *btWorld = gzGroup->getCollisionWorld();
   if (!btWorld)
     return false;
 
@@ -514,7 +735,11 @@ bool GzBulletCollisionDetector::BatchRaycast(
       static_cast<btScalar>(ray.target.z()));
 
     ClosestOnObjectRayResultCallback rayCallback(btFrom, btTo);
-    btWorld->rayTest(btFrom, btTo, rayCallback);
+    if (btFrom != btTo)
+    {
+      RayTest rayTest(rayCallback);
+      btWorld->getBroadphase()->rayTest(btFrom, btTo, rayTest);
+    }
 
     GzRayResult &result = _output.emplace_back();
     if (rayCallback.hasHit())
