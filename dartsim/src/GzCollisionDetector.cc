@@ -26,6 +26,7 @@
 #include <gz/common/Console.hh>
 
 #include <BulletCollision/CollisionDispatch/btCollisionWorld.h>
+#include <LinearMath/btAabbUtil2.h>
 
 #include <gz/common/Profiler.hh>
 
@@ -376,6 +377,37 @@ bool GzOdeCollisionDetector::BatchRaycast(
   return true;
 }
 
+/// \brief Closest ray hit that lies on the object it was reported for.
+/// Bullet's default ray test against convex shapes (btSubsimplexConvexCast)
+/// is approximate: it also reports hits for rays that only pass close to a
+/// shape (within a couple of centimetres), at points up to metres past it,
+/// where there is nothing. Such a point is outside the object's bounding box.
+class ClosestOnObjectRayResultCallback
+  : public btCollisionWorld::ClosestRayResultCallback
+{
+  public: using btCollisionWorld::ClosestRayResultCallback::
+      ClosestRayResultCallback;
+
+  public: btScalar addSingleResult(
+      btCollisionWorld::LocalRayResult &_rayResult,
+      bool _normalInWorldSpace) override
+  {
+    const btCollisionObject *object = _rayResult.m_collisionObject;
+    btVector3 aabbMin, aabbMax;
+    object->getCollisionShape()->getAabb(
+        object->getWorldTransform(), aabbMin, aabbMax);
+    // True hits can also land a few millimetres off the surface
+    const btVector3 tolerance(0.01, 0.01, 0.01);
+    btVector3 point;
+    point.setInterpolate3(this->m_rayFromWorld, this->m_rayToWorld,
+        _rayResult.m_hitFraction);
+    if (!TestPointAgainstAabb2(aabbMin - tolerance, aabbMax + tolerance, point))
+      return this->m_closestHitFraction;
+    return btCollisionWorld::ClosestRayResultCallback::addSingleResult(
+        _rayResult, _normalInWorldSpace);
+  }
+};
+
 /// \brief Exposes BulletCollisionGroup::getBulletCollisionWorld() which
 /// is protected in the base class.
 class GzBulletCollisionGroup : public dart::collision::BulletCollisionGroup
@@ -481,7 +513,7 @@ bool GzBulletCollisionDetector::BatchRaycast(
       static_cast<btScalar>(ray.target.y()),
       static_cast<btScalar>(ray.target.z()));
 
-    btCollisionWorld::ClosestRayResultCallback rayCallback(btFrom, btTo);
+    ClosestOnObjectRayResultCallback rayCallback(btFrom, btTo);
     btWorld->rayTest(btFrom, btTo, rayCallback);
 
     GzRayResult &result = _output.emplace_back();
