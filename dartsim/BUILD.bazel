@@ -49,6 +49,7 @@ cc_library(
         "//:mesh",
         "//:sdf",
         "@bullet//:BulletCollisionDoublePrecision",
+        "@bullet//:LinearMathDoublePrecision",
         "@dartsim//:dart-collision-bullet",
         "@dartsim//:dart-collision-core",
         "@dartsim//:dart-collision-dart",
