@@ -402,7 +402,7 @@ class ClosestOnObjectRayResultCallback
     object->getCollisionShape()->getAabb(
         object->getWorldTransform(), aabbMin, aabbMax);
     // True hits can also land a few millimetres off the surface
-    const btVector3 tolerance(0.01, 0.01, 0.01);
+    const btVector3 tolerance(btScalar(0.01), btScalar(0.01), btScalar(0.01));
     btVector3 point;
     point.setInterpolate3(this->m_rayFromWorld, this->m_rayToWorld,
         _rayResult.m_hitFraction);
@@ -440,7 +440,7 @@ static int ExactRayTest(const btCollisionObject *_object,
     return -1;
   }
 
-  constexpr btScalar kTolerance = 0.01;
+  constexpr btScalar kTolerance = btScalar(0.01);
   const btTransform &tf = _object->getWorldTransform();
   // The ray in the shape's frame: o + t d, t in [0, 1]
   const btVector3 o = tf.invXform(_from);
@@ -488,7 +488,7 @@ static int ExactRayTest(const btCollisionObject *_object,
       if (entered)
       {
         n.setZero();
-        n[i] = d[i] > 0 ? -1 : 1;
+        n[i] = d[i] > 0 ? btScalar(-1) : btScalar(1);
       }
     }
   }
@@ -523,7 +523,7 @@ static int ExactRayTest(const btCollisionObject *_object,
       if (!slab(2, h.z(), entered))
         return 0;
       if (entered)
-        n = btVector3(0, 0, d.z() > 0 ? -1 : 1);
+        n = btVector3(0, 0, d.z() > 0 ? btScalar(-1) : btScalar(1));
       a = d.x() * d.x() + d.y() * d.y();
       b = o.x() * d.x() + o.y() * d.y();
       c = o.x() * o.x() + o.y() * o.y() - r * r;
