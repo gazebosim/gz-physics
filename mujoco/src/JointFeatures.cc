@@ -854,11 +854,13 @@ void JointFeatures::SetJointTransformFromParent(const Identity &_id,
   {
     auto weldSpec = jointInfo->weldConstraintSpec;
 
-    // Note: The memory layout of `weldSpec->data` (mjNEQDATA=11 elements) for
+    // Note: The memory layout of `weldSpec->data` (mjNEQDATA=12 elements) for
     // mjEQ_WELD is:
     // data[0..2]: anchor (3 elements)
     // data[3..9]: relpose (7 elements)
     // data[10]: torquescale (1 element)
+    // data[11]: set by the compiler on welds whose relpose mj_setConst
+    //           recomputes; unused by this plugin (1 element)
 
     // We choose the anchor point to be the origin of the child link.
     // Therefore, the anchor in the child frame (data[3..5]) is (0, 0, 0).
