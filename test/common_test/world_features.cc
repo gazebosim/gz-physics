@@ -629,10 +629,6 @@ TYPED_TEST(NestedModelRemovalTest, RemoveNestedModelByNameAndIndex)
 {
   for (const std::string &name : this->pluginNames)
   {
-    // tpe and bullet-featherstone do not resolve "::"-scoped nested model
-    // names in world->GetModel().
-    CHECK_UNSUPPORTED_ENGINE(name, "tpe", "bullet-featherstone")
-
     gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
     auto engine =
       gz::physics::RequestEngine3d<TypeParam>::From(plugin);
@@ -697,9 +693,7 @@ TYPED_TEST(NestedModelResetTest, ResetNestedModel)
   for (const std::string &name : this->pluginNames)
   {
     // tpe does not support nested models.
-    // Test crashes in bullet-featherstone due to incorrect resolution of
-    // nested model name
-    CHECK_UNSUPPORTED_ENGINE(name, "tpe", "bullet-featherstone")
+    CHECK_UNSUPPORTED_ENGINE(name, "tpe")
 
     std::cout << "Testing plugin: " << name << std::endl;
     gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);

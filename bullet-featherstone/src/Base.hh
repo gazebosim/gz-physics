@@ -201,6 +201,8 @@ struct ModelInfo
   std::shared_ptr<GzMultiBody> body;
 
   bool isNestedModel = false;
+  /// \brief Parent model of a nested model.
+  std::optional<Identity> parentModel;
 
   std::vector<std::size_t> linkEntityIds;
   std::vector<std::size_t> jointEntityIds;
@@ -762,6 +764,7 @@ class Base : public Implements3d<FeatureList<Feature>>
       std::move(_body));
 
     model->isNestedModel = true;
+    model->parentModel.emplace(_parentID);
     this->models[id] = model;
     const auto parentModel = this->models.at(_parentID);
     parentModel->nestedModelEntityIds.push_back(id);

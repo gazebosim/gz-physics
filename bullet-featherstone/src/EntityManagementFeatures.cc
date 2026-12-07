@@ -300,6 +300,9 @@ bool EntityManagementFeatures::RemoveModel(const Identity &_modelID)
   auto *model = this->ReferenceInterface<ModelInfo>(_modelID);
   if (!model)
     return false;
+  // A nested model is removed from its parent model, not from the world.
+  if (model->parentModel)
+    return this->RemoveModelImpl(*model->parentModel, _modelID);
   return this->RemoveModelImpl(model->world, _modelID);
 }
 
@@ -507,6 +510,15 @@ Identity EntityManagementFeatures::GetModel(
     const Identity &_worldID, const std::string &_modelName) const
 {
   GZ_PROFILE("EntityManagementFeatures::GetModel(Name)");
+  // A "::"-scoped name refers to a nested model. Resolve its parent first.
+  const auto pos = _modelName.rfind("::");
+  if (pos != std::string::npos)
+  {
+    const auto parentID = this->GetModel(_worldID, _modelName.substr(0, pos));
+    if (!parentID)
+      return this->GenerateInvalidId();
+    return this->GetNestedModel(parentID, _modelName.substr(pos + 2));
+  }
   const auto *world = this->ReferenceInterface<WorldInfo>(_worldID);
   const auto it = world->modelNameToEntityId.find(_modelName);
   if (it == world->modelNameToEntityId.end())
