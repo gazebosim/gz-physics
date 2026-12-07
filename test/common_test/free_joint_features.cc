@@ -128,8 +128,7 @@ TEST_F(NestedFreeGroupFeaturesTest, NestedFreeGroup)
     // https://github.com/gazebosim/gz-physics/issues/550
     // bullet-feathersone does not support multiple kinematic trees in
     // a model so nested_model2 and nested_model3 are not constructed.
-    // mujoco does not yet check nested free groups in FindFreeGroupForModel.
-    CHECK_UNSUPPORTED_ENGINE(name, "bullet-featherstone", "mujoco")
+    CHECK_UNSUPPORTED_ENGINE(name, "bullet-featherstone")
 
     std::cout << "Testing plugin: " << name << std::endl;
     gz::plugin::PluginPtr plugin = loader.Instantiate(name);
@@ -187,8 +186,7 @@ TEST_F(NestedFreeGroupFeaturesTest, NestedFreeGroupSetWorldPose)
     // https://github.com/gazebosim/gz-physics/issues/550
     // bullet-feathersone does not support multiple kinematic trees in
     // a model so nested_model2 and nested_model3 are not constructed.
-    // mujoco does not yet support nested/linkless models in FreeGroupFeatures.
-    CHECK_UNSUPPORTED_ENGINE(name, "bullet-featherstone", "mujoco")
+    CHECK_UNSUPPORTED_ENGINE(name, "bullet-featherstone")
 
     std::cout << "Testing plugin: " << name << std::endl;
     gz::plugin::PluginPtr plugin = loader.Instantiate(name);
@@ -277,9 +275,6 @@ TEST_F(NestedFreeGroupFeaturesTest, FreeGroupNestedNoLink)
 
   for (const std::string &name : pluginNames)
   {
-    // mujoco does not yet check for linkless models in FindFreeGroupForModel.
-    CHECK_UNSUPPORTED_ENGINE(name, "mujoco")
-
     std::cout << "Testing plugin: " << name << std::endl;
     gz::plugin::PluginPtr plugin = loader.Instantiate(name);
 
