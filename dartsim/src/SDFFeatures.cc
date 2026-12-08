@@ -760,6 +760,8 @@ Identity SDFFeatures::ConstructSdfLink(
       world->getName(),
       ::sdf::JoinName(modelInfo.model->getName(), bn->getName()));
   const std::size_t linkID = this->AddLink(bn, fullName, _modelID, sdfInertia);
+  if (_sdfLink.Kinematic())
+    this->SetLinkKinematicMode(this->links.at(linkID).get(), true);
 
   auto linkIdentity = this->GenerateIdentity(linkID, this->links.at(linkID));
 
