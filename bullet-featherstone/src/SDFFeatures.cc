@@ -927,6 +927,14 @@ Identity SDFFeatures::ConstructSdfModelImpl(
 
   for (const auto& [linkSdf, linkID] : linkIDs)
   {
+#if BT_BULLET_VERSION >= 307
+    // Set the kinematic flag before adding collisions so that the collider
+    // is added to the world with the kinematic broadphase filter, see
+    // CreateLinkCollider.
+    if (linkSdf->Kinematic())
+      this->ReferenceInterface<LinkInfo>(linkID)->isKinematic = true;
+#endif
+
     if (linkSdf->CollisionCount() == 0u)
     {
       // create empty link collider and compound shape if there are no
@@ -950,9 +958,15 @@ Identity SDFFeatures::ConstructSdfModelImpl(
     if (linkSdf->Kinematic())
     {
       auto *linkInfo = this->ReferenceInterface<LinkInfo>(linkID);
-      int indexInModel = linkInfo->indexInModel.value_or(-1);
-      model->body->setLinkDynamicType(indexInModel,
-          btCollisionObject::CF_KINEMATIC_OBJECT);
+      // A static or fixed link keeps its static collider flags, as in
+      // SetLinkKinematic. The kinematic flag is applied if the link is made
+      // non-static later.
+      if (!linkInfo->isStaticOrFixed)
+      {
+        int indexInModel = linkInfo->indexInModel.value_or(-1);
+        model->body->setLinkDynamicType(indexInModel,
+            btCollisionObject::CF_KINEMATIC_OBJECT);
+      }
     }
 #endif
   }
@@ -1281,8 +1295,11 @@ bool SDFFeatures::AddSdfCollision(
   double restitution = 0.0;
   double torsionalCoefficient = 1.0;
   double rollingFriction = 0.0;
+  std::optional<double> kp;
+  std::optional<double> kd;
   uint16_t collideBitmask = std::numeric_limits<uint16_t>::max();
   std::optional<uint16_t> categoryBitmask;
+  bool collideWithoutContact = false;
   if (const auto *surface = _collision.Surface())
   {
     if (const auto *friction = surface->Friction())
@@ -1329,8 +1346,35 @@ bool SDFFeatures::AddSdfCollision(
         {
           categoryBitmask = static_cast<uint16_t>(bitmask->Get<uint32_t>());
         }
+        if (const auto cwc = contact->FindElement("collide_without_contact"))
+        {
+          collideWithoutContact = cwc->Get<bool>();
+        }
+        if (const auto bullet = contact->FindElement("bullet"))
+        {
+          if (const auto kpElem = bullet->FindElement("kp"))
+            kp = kpElem->Get<double>();
+          if (const auto kdElem = bullet->FindElement("kd"))
+            kd = kdElem->Get<double>();
+        }
       }
     }
+  }
+
+  // collide_without_contact keeps the contacts of a kinematic link with
+  // static and kinematic links detected while they are disabled for the
+  // world, see LinkInfo::collideWithoutContact. Any collision of the link
+  // enables it for the whole link, which has a single collider. Set it
+  // before the collider is created so that it is added to the world with the
+  // right broadphase filter; for a collision added to an existing collider,
+  // re-create its broadphase proxy.
+  // \todo(iche033) Support collide_without_contact on dynamic links: disable
+  // the contact response of the link collider (CF_NO_CONTACT_RESPONSE).
+  if (collideWithoutContact && !linkInfo->collideWithoutContact)
+  {
+    linkInfo->collideWithoutContact = true;
+    updateKinematicContacts(
+        this->ReferenceInterface<WorldInfo>(model->world), linkInfo);
   }
 
   Eigen::Isometry3d linkFrameToCollision;
@@ -1379,10 +1423,17 @@ bool SDFFeatures::AddSdfCollision(
       if (geom->MeshShape())
       {
         // Set meshes to use softer contacts for stability
-        // \todo(iche033) load <kp> and <kd> values from SDF
-        const btScalar kp = btScalar(1e15);
-        const btScalar kd = btScalar(1e14);
-        linkInfo->collider->setContactStiffnessAndDamping(kp, kd);
+        const btScalar meshKp = btScalar(1e15);
+        const btScalar meshKd = btScalar(1e14);
+        linkInfo->collider->setContactStiffnessAndDamping(meshKp, meshKd);
+      }
+      if (kp.has_value() || kd.has_value())
+      {
+        linkInfo->collider->setContactStiffnessAndDamping(
+          static_cast<btScalar>(
+            kp.value_or(linkInfo->collider->getContactStiffness())),
+          static_cast<btScalar>(
+            kd.value_or(linkInfo->collider->getContactDamping())));
       }
     }
     else if (linkInfo->shape)
@@ -1581,6 +1632,13 @@ void SDFFeatures::CreateLinkCollider(const Identity &_linkID, bool _isStatic,
   linkInfo->collider->collideBitmask = _collideBitmask;
   linkInfo->collider->categoryBitmask = _categoryBitmask;
 
+  // Whether the contacts of the link, when kinematic, with static and other
+  // kinematic links are detected, see KinematicContacts. The collider has no
+  // broadphase proxy yet, so this only sets the flag used for the filter
+  // below; SetWorldKinematicContactsEnabled and AddSdfCollision keep it up to
+  // date afterwards.
+  updateKinematicContacts(worldInfo, linkInfo);
+
   if (_isStatic || isFixed)
   {
     worldInfo->world->addCollisionObject(
@@ -1596,10 +1654,13 @@ void SDFFeatures::CreateLinkCollider(const Identity &_linkID, bool _isStatic,
   }
   else
   {
+    // A kinematic link collider does not collide with static or other
+    // kinematic colliders while these contacts are disabled, see
+    // colliderFilterGroup.
     worldInfo->world->addCollisionObject(
       linkInfo->collider.get(),
-      btBroadphaseProxy::DefaultFilter,
-      btBroadphaseProxy::AllFilter);
+      colliderFilterGroup(*linkInfo),
+      colliderFilterMask(*linkInfo));
   }
 }
 
