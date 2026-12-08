@@ -668,6 +668,8 @@ TYPED_TEST(NestedModelRemovalTest, RemoveNestedModelByNameAndIndex)
     EXPECT_TRUE(grandChildModel->Removed());
     EXPECT_FALSE(parentModel2->RemoveNestedModel(0));
 
+    // Removal is lazy in some engines (mujoco recompiles its model on the next
+    // step), so step once to check that the world still works afterwards.
     gz::physics::ForwardStep::Input input;
     gz::physics::ForwardStep::State state;
     gz::physics::ForwardStep::Output output;
