@@ -40,6 +40,7 @@ struct EntityManagementFeatureList : FeatureList<
   GetLinkFromModel,
   GetJointFromModel,
   GetModelFromWorld,
+  GetNestedModelFromModel,
   GetShapeFromLink,
   RemoveEntities,
   ConstructEmptyWorldFeature,
@@ -123,6 +124,16 @@ class EntityManagementFeatures :
 
   public: virtual Identity GetWorldOfModel(
       const Identity &_modelID) const override;
+
+  // ----- GetNestedModelFromModel -----
+  public: std::size_t GetNestedModelCount(
+      const Identity &_modelID) const override;
+
+  public: Identity GetNestedModel(
+      const Identity &_modelID, std::size_t _modelIndex) const override;
+
+  public: Identity GetNestedModel(
+      const Identity &_modelID, const std::string &_modelName) const override;
 
   // ----- GetLinkFromModel -----
   public: std::size_t GetLinkCount(

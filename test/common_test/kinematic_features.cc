@@ -173,7 +173,9 @@ TYPED_TEST(KinematicFeaturesTest, JointFrameSemantics)
           childLinkFrameData.linearVelocity,
           1e-6));
     // \todo(iche033) bullet-featherstone does not compute link accelerations
-    if (this->PhysicsEngineName(name) != "bullet-featherstone")
+    // \todo(anyone) mujoco does not compute link accelerations
+    if (this->PhysicsEngineName(name) != "bullet-featherstone" &&
+        this->PhysicsEngineName(name) != "mujoco")
     {
       EXPECT_TRUE(
         gz::physics::test::Equal(
