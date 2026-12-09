@@ -37,16 +37,12 @@ const ModelInfo *FreeGroupFeatures::FindCanonicalFreeGroupModel(
   if (!_modelInfo || !_modelInfo->worldInfo)
     return nullptr;
 
-  auto *worldInfo = _modelInfo->worldInfo;
-  this->RecompileSpec(*worldInfo);
-  const auto *m = worldInfo->mjModelObj;
-  if (!m)
-    return nullptr;
+  const auto *worldInfo = _modelInfo->worldInfo;
 
   if (_modelInfo->body)
   {
-    const int bodyId = mjs_getId(_modelInfo->body->element);
-    if (bodyId > 0 && bodyId < m->nbody && m->body_parentid[bodyId] == 0)
+    if (worldInfo->body &&
+        mjs_getParent(_modelInfo->body->element) == worldInfo->body)
     {
       return _modelInfo;
     }
