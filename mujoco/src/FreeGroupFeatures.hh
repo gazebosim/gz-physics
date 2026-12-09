@@ -60,15 +60,6 @@ class FreeGroupFeatures
   void SetFreeGroupWorldAngularVelocity(
       const Identity &_groupID,
       const AngularVelocity &_angularVelocity) override;
-
-  /// \brief Find the canonical model that owns the root body (attached
-  /// directly to worldbody) for the given model's free group, recursing into
-  /// nested models when the model itself has no direct links.
-  /// \param[in] _modelInfo Model to inspect.
-  /// \return Pointer to the canonical ModelInfo, or nullptr if no valid free
-  /// group exists.
-  private: const ModelInfo *FindCanonicalFreeGroupModel(
-      const ModelInfo *_modelInfo) const;
 };
 
 }

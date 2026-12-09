@@ -30,9 +30,12 @@ namespace physics
 {
 namespace mujoco
 {
-/////////////////////////////////////////////////
-const ModelInfo *FreeGroupFeatures::FindCanonicalFreeGroupModel(
-    const ModelInfo *_modelInfo) const
+namespace
+{
+/// \brief Find the canonical model that owns the root body (attached directly
+/// to worldbody) for the given model's free group, recursing into nested models
+/// when the model itself has no direct links.
+const ModelInfo *FindCanonicalFreeGroupModel(const ModelInfo *_modelInfo)
 {
   if (!_modelInfo || !_modelInfo->worldInfo)
     return nullptr;
@@ -56,25 +59,33 @@ const ModelInfo *FreeGroupFeatures::FindCanonicalFreeGroupModel(
 
   for (std::size_t nestedId : it->second)
   {
-    if (!worldInfo->models.HasEntity(nestedId))
-      continue;
-    const auto *nestedInfo = worldInfo->models.at(nestedId).get();
-    if (const auto *canonical = this->FindCanonicalFreeGroupModel(nestedInfo))
-      return canonical;
+    if (const auto nestedInfo = worldInfo->models.MaybeAt(nestedId))
+    {
+      if (const auto *canonical = FindCanonicalFreeGroupModel(nestedInfo->get()))
+        return canonical;
+    }
   }
   return nullptr;
 }
+}  // namespace
 
 /////////////////////////////////////////////////
 Identity FreeGroupFeatures::FindFreeGroupForModel(
     const Identity &_modelID) const
 {
   const auto *modelInfo = this->ReferenceInterface<ModelInfo>(_modelID);
-  if (!this->FindCanonicalFreeGroupModel(modelInfo))
+  const auto *canonical = FindCanonicalFreeGroupModel(modelInfo);
+  if (!canonical)
   {
     return this->GenerateInvalidId();
   }
-  return _modelID;
+  if (canonical == modelInfo)
+  {
+    return _modelID;
+  }
+  return this->GenerateIdentity(
+      canonical->entityId,
+      canonical->worldInfo->models.at(canonical->entityId));
 }
 
 /////////////////////////////////////////////////
@@ -84,21 +95,16 @@ Identity FreeGroupFeatures::FindFreeGroupForLink(
   // TODO(azeey) This assumes the freegroup encompasses the entire model. Handle
   // the case where there could be multiple free groups within a model
   const auto *linkInfo = this->ReferenceInterface<LinkInfo>(_linkID);
-  auto modelInfo = linkInfo->modelInfo.lock();
-  while (modelInfo)
+  const auto ownerModel = linkInfo->modelInfo.lock();
+  for (const ModelInfo *modelInfo = ownerModel.get(); modelInfo;
+       modelInfo = modelInfo->parentModelInfo)
   {
-    auto groupId = this->FindFreeGroupForModel(
-        this->GenerateIdentity(modelInfo->entityId, modelInfo));
-    if (groupId)
+    if (const auto *canonical = FindCanonicalFreeGroupModel(modelInfo))
     {
-      return groupId;
+      return this->GenerateIdentity(
+          canonical->entityId,
+          canonical->worldInfo->models.at(canonical->entityId));
     }
-    if (!modelInfo->parentModelInfo)
-    {
-      break;
-    }
-    modelInfo =
-        modelInfo->worldInfo->models.at(modelInfo->parentModelInfo->entityId);
   }
   return this->GenerateInvalidId();
 }
@@ -109,12 +115,7 @@ Identity FreeGroupFeatures::GetFreeGroupRootLink(const Identity &_groupID) const
   // TODO(azeey) This assumes the freegroup encompasses the entire model. Handle
   // the case where there could be multiple free groups within a model
   const auto *modelInfo = this->ReferenceInterface<ModelInfo>(_groupID);
-  const auto *canonicalModel = this->FindCanonicalFreeGroupModel(modelInfo);
-  if (!canonicalModel || !canonicalModel->body)
-  {
-    return this->GenerateInvalidId();
-  }
-  auto linkInfo = canonicalModel->links.at(canonicalModel->body);
+  auto linkInfo = modelInfo->links.at(modelInfo->body);
   if (!linkInfo)
   {
     return this->GenerateInvalidId();
@@ -129,14 +130,11 @@ void FreeGroupFeatures::SetFreeGroupWorldAngularVelocity(
   // TODO(azeey) This assumes the freegroup encompasses the entire model. Handle
   // the case where there could be multiple free groups within a model
   const auto *modelInfo = this->ReferenceInterface<ModelInfo>(_groupID);
-  const auto *canonicalModel = this->FindCanonicalFreeGroupModel(modelInfo);
-  if (!canonicalModel || !canonicalModel->body)
-    return;
   auto worldInfo = modelInfo->worldInfo;
   this->RecompileSpec(*worldInfo);
   auto *d = worldInfo->mjDataObj;
   auto *m = worldInfo->mjModelObj;
-  const auto bodyId = mjs_getId(canonicalModel->body->element);
+  const auto bodyId = mjs_getId(modelInfo->body->element);
   const auto jntadr = m->body_jntadr[bodyId];
   if (jntadr < 0)
     return;
@@ -153,14 +151,11 @@ void FreeGroupFeatures::SetFreeGroupWorldLinearVelocity(
   // TODO(azeey) This assumes the freegroup encompasses the entire model. Handle
   // the case where there could be multiple free groups within a model
   const auto *modelInfo = this->ReferenceInterface<ModelInfo>(_groupID);
-  const auto *canonicalModel = this->FindCanonicalFreeGroupModel(modelInfo);
-  if (!canonicalModel || !canonicalModel->body)
-    return;
   auto worldInfo = modelInfo->worldInfo;
   this->RecompileSpec(*worldInfo);
   auto *d = worldInfo->mjDataObj;
   auto *m = worldInfo->mjModelObj;
-  const auto bodyId = mjs_getId(canonicalModel->body->element);
+  const auto bodyId = mjs_getId(modelInfo->body->element);
   const auto jntadr = m->body_jntadr[bodyId];
   if (jntadr < 0)
     return;
@@ -178,9 +173,6 @@ void FreeGroupFeatures::SetFreeGroupWorldPose(
   // TODO(azeey) This assumes the freegroup encompasses the entire model. Handle
   // the case where there could be multiple free groups within a model
   const auto *modelInfo = this->ReferenceInterface<ModelInfo>(_groupID);
-  const auto *canonicalModel = this->FindCanonicalFreeGroupModel(modelInfo);
-  if (!canonicalModel || !canonicalModel->body)
-    return;
   auto worldInfo = modelInfo->worldInfo;
   this->RecompileSpec(*worldInfo);
   auto *d = worldInfo->mjDataObj;
@@ -188,7 +180,7 @@ void FreeGroupFeatures::SetFreeGroupWorldPose(
   if (!d || !m)
     return;
 
-  const auto bodyId = mjs_getId(canonicalModel->body->element);
+  const auto bodyId = mjs_getId(modelInfo->body->element);
   const auto jntadr = m->body_jntadr[bodyId];
   const Eigen::Quaterniond quat(_pose.rotation());
   const double quatCoeffs[] = {quat.w(), quat.x(), quat.y(), quat.z()};
@@ -197,14 +189,17 @@ void FreeGroupFeatures::SetFreeGroupWorldPose(
   // of modifying a 6DOF joint, we'll set the body's pose directly.
   if (jntadr < 0)
   {
-    if (!canonicalModel->joints.idToObject.empty())
+    if (!modelInfo->joints.idToObject.empty())
       return;
 
     mju_copy3(&m->body_pos[3 * bodyId], _pose.translation().data());
     mju_copy4(&m->body_quat[4 * bodyId], quatCoeffs);
-    // Also update the spec so we don't lose the new pose after a recompile.
-    mju_copy3(canonicalModel->body->pos, _pose.translation().data());
-    mju_copy4(canonicalModel->body->quat, quatCoeffs);
+    if (modelInfo->body)
+    {
+      // Also update the spec so we don't lose the new pose after a recompile.
+      mju_copy3(modelInfo->body->pos, _pose.translation().data());
+      mju_copy4(modelInfo->body->quat, quatCoeffs);
+    }
   }
   else
   {
