@@ -59,9 +59,9 @@ const ModelInfo *FindCanonicalFreeGroupModel(const ModelInfo *_modelInfo)
 
   for (std::size_t nestedId : it->second)
   {
-    if (const auto nestedInfo = worldInfo->models.MaybeAt(nestedId))
+    if (const auto nested = worldInfo->models.MaybeAt(nestedId))
     {
-      if (const auto *canonical = FindCanonicalFreeGroupModel(nestedInfo->get()))
+      if (const auto *canonical = FindCanonicalFreeGroupModel(nested->get()))
         return canonical;
     }
   }
