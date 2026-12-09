@@ -301,8 +301,8 @@ bool EntityManagementFeatures::RemoveModel(const Identity &_modelID)
   if (!model)
     return false;
   // A nested model is removed from its parent model, not from the world.
-  if (model->parentModel)
-    return this->RemoveModelImpl(*model->parentModel, _modelID);
+  if (model->parentModelId.has_value())
+    return this->RemoveModelImpl(*model->parentModelId, _modelID);
   return this->RemoveModelImpl(model->world, _modelID);
 }
 
