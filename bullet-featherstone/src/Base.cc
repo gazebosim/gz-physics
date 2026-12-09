@@ -143,6 +143,53 @@ bool GzCollisionDispatcher::needsCollision(const btCollisionObject *_body0,
 }
 
 /////////////////////////////////////////////////
+void GzMultiBodyDynamicsWorld::applyGravity()
+{
+  GZ_PROFILE("GzMultiBodyDynamicsWorld::applyGravity");
+#if BT_BULLET_VERSION >= 307
+  btDiscreteDynamicsWorld::applyGravity();
+
+  for (int i = 0; i < this->m_multiBodies.size(); ++i)
+  {
+    btMultiBody *bod = this->m_multiBodies[i];
+
+    bool isSleeping = false;
+    if (bod->getBaseCollider() &&
+        bod->getBaseCollider()->getActivationState() == ISLAND_SLEEPING)
+    {
+      isSleeping = true;
+    }
+    for (int b = 0; !isSleeping && b < bod->getNumLinks(); ++b)
+    {
+      if (bod->getLink(b).m_collider &&
+          bod->getLink(b).m_collider->getActivationState() == ISLAND_SLEEPING)
+      {
+        isSleeping = true;
+      }
+    }
+
+    if (!isSleeping)
+    {
+      if (!bod->isBaseStaticOrKinematic())
+      {
+        bod->addBaseForce(this->m_gravity * bod->getBaseMass());
+      }
+
+      for (int j = 0; j < bod->getNumLinks(); ++j)
+      {
+        if (!bod->isLinkAndAllAncestorsStaticOrKinematic(j))
+        {
+          bod->addLinkForce(j, this->m_gravity * bod->getLinkMass(j));
+        }
+      }
+    }
+  }
+#else
+  btMultiBodyDynamicsWorld::applyGravity();
+#endif
+}
+
+/////////////////////////////////////////////////
 WorldInfo::WorldInfo(std::string name_)
   : name(std::move(name_))
 {
@@ -153,7 +200,7 @@ WorldInfo::WorldInfo(std::string name_)
     std::make_unique<GzCollisionDispatcher>(collisionConfiguration.get());
   this->broadphase = std::make_unique<btDbvtBroadphase>();
   this->solver = std::make_unique<btMultiBodyConstraintSolver>();
-  this->world = std::make_unique<btMultiBodyDynamicsWorld>(
+  this->world = std::make_unique<GzMultiBodyDynamicsWorld>(
     dispatcher.get(), broadphase.get(), solver.get(),
     collisionConfiguration.get());
 

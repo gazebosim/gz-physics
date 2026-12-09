@@ -80,6 +80,18 @@ class GzCollisionDispatcher : public btCollisionDispatcher
                               const btCollisionObject *_body1) override;
 };
 
+/// \brief Custom multibody dynamics world that skips gravity on static and
+/// kinematic links whose ancestors are all static or kinematic.
+class GzMultiBodyDynamicsWorld : public btMultiBodyDynamicsWorld
+{
+  public: using btMultiBodyDynamicsWorld::btMultiBodyDynamicsWorld;
+
+  /// \brief Overrides btMultiBodyDynamicsWorld::applyGravity to avoid
+  /// applying gravity to static or kinematic links that have no dynamic
+  /// ancestors.
+  public: void applyGravity() override;
+};
+
 /// \brief The Info structs are used for three reasons:
 /// 1) Holding extra information such as the name
 ///    that will be different from the underlying engine
@@ -97,7 +109,7 @@ struct WorldInfo
   std::unique_ptr<GzCollisionDispatcher> dispatcher;
   std::unique_ptr<btBroadphaseInterface> broadphase;
   std::unique_ptr<btMultiBodyConstraintSolver> solver;
-  std::unique_ptr<btMultiBodyDynamicsWorld> world;
+  std::unique_ptr<GzMultiBodyDynamicsWorld> world;
   std::unique_ptr<GzCollisionFilterCallback> collisionFilterCallback;
 
   std::unordered_map<int, std::size_t> modelIndexToEntityId;
