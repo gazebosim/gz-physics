@@ -449,22 +449,6 @@ struct ModelKinematicStructure
       const gz::math::Vector3d *subVerts = subMesh->VertexPtr();
       const unsigned int *subIndices = subMesh->IndexPtr();
 
-      if (subVertCount > 0 && nullptr == subVerts)
-      {
-        gzerr << "Mesh [" << _meshSdf->Uri() << "] submesh [" << s << "] has "
-              << subVertCount << " vertices but VertexPtr returned null."
-              << std::endl;
-        return nullptr;
-      }
-
-      if (subIndexCount > 0 && nullptr == subIndices)
-      {
-        gzerr << "Mesh [" << _meshSdf->Uri() << "] submesh [" << s << "] has "
-              << subIndexCount << " indices but IndexPtr returned null."
-              << std::endl;
-        return nullptr;
-      }
-
       for (unsigned int i = 0; i < subVertCount; ++i)
       {
         verts.push_back(static_cast<float>(subVerts[i].X()));
