@@ -432,10 +432,10 @@ struct ModelKinematicStructure
     muMesh->scale[0] = _meshSdf->Scale().X();
     muMesh->scale[1] = _meshSdf->Scale().Y();
     muMesh->scale[2] = _meshSdf->Scale().Z();
-    muMesh->uservert->resize(3 * mesh->VertexCount());
-    muMesh->userface->resize(mesh->IndexCount());
-    float *vertOut = muMesh->uservert->data();
-    int *faceOut = muMesh->userface->data();
+    std::vector<float> verts;
+    verts.reserve(3 * mesh->VertexCount());
+    std::vector<int> faces;
+    faces.reserve(mesh->IndexCount());
 
     unsigned int vertexOffset = 0;
     for (unsigned int s = 0; s < mesh->SubMeshCount(); ++s)
@@ -454,8 +454,6 @@ struct ModelKinematicStructure
         gzerr << "Mesh [" << _meshSdf->Uri() << "] submesh [" << s << "] has "
               << subVertCount << " vertices but VertexPtr returned null."
               << std::endl;
-        muMesh->uservert->clear();
-        muMesh->userface->clear();
         return nullptr;
       }
 
@@ -464,31 +462,26 @@ struct ModelKinematicStructure
         gzerr << "Mesh [" << _meshSdf->Uri() << "] submesh [" << s << "] has "
               << subIndexCount << " indices but IndexPtr returned null."
               << std::endl;
-        muMesh->uservert->clear();
-        muMesh->userface->clear();
         return nullptr;
       }
 
       for (unsigned int i = 0; i < subVertCount; ++i)
       {
-        *vertOut++ = static_cast<float>(subVerts[i].X());
-        *vertOut++ = static_cast<float>(subVerts[i].Y());
-        *vertOut++ = static_cast<float>(subVerts[i].Z());
+        verts.push_back(static_cast<float>(subVerts[i].X()));
+        verts.push_back(static_cast<float>(subVerts[i].Y()));
+        verts.push_back(static_cast<float>(subVerts[i].Z()));
       }
 
-      const int offset = static_cast<int>(vertexOffset);
       for (unsigned int i = 0; i < subIndexCount; ++i)
       {
-        *faceOut++ = static_cast<int>(subIndices[i]) + offset;
+        faces.push_back(static_cast<int>(subIndices[i] + vertexOffset));
       }
 
       vertexOffset += subVertCount;
     }
 
-    muMesh->uservert->resize(
-        static_cast<std::size_t>(vertOut - muMesh->uservert->data()));
-    muMesh->userface->resize(
-        static_cast<std::size_t>(faceOut - muMesh->userface->data()));
+    *muMesh->uservert = std::move(verts);
+    *muMesh->userface = std::move(faces);
 
     return geom;
   }
