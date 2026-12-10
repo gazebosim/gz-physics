@@ -432,10 +432,9 @@ struct ModelKinematicStructure
     muMesh->scale[0] = _meshSdf->Scale().X();
     muMesh->scale[1] = _meshSdf->Scale().Y();
     muMesh->scale[2] = _meshSdf->Scale().Z();
-    double *verts{nullptr};
-    int *indices{nullptr};
+    const gz::math::Vector3d *verts = mesh->VertexPtr();
+    const unsigned int *indices = mesh->IndexPtr();
 
-    mesh->FillArrays(&verts, &indices);
     auto nverts = mesh->VertexCount();
 
     if (nverts > 0 && nullptr == verts)
@@ -443,7 +442,6 @@ struct ModelKinematicStructure
       gzerr << "Mesh [" << _meshSdf->Uri() << "] has " << nverts
             << " vertices but FillArrays returned null vertices pointer."
             << std::endl;
-      delete[] indices;
       return nullptr;
     }
 
@@ -452,7 +450,6 @@ struct ModelKinematicStructure
       gzerr << "Mesh [" << _meshSdf->Uri() << "] has " << mesh->IndexCount()
             << " indices but FillArrays returned null indices pointer."
             << std::endl;
-      delete[] verts;
       return nullptr;
     }
 
@@ -462,8 +459,6 @@ struct ModelKinematicStructure
 
     mjs_setInt(muMesh->userface, indices, mesh->IndexCount());
 
-    delete[] verts;
-    delete[] indices;
     return geom;
   }
 
