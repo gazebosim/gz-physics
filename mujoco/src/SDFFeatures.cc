@@ -432,10 +432,10 @@ struct ModelKinematicStructure
     muMesh->scale[0] = _meshSdf->Scale().X();
     muMesh->scale[1] = _meshSdf->Scale().Y();
     muMesh->scale[2] = _meshSdf->Scale().Z();
-    muMesh->uservert->clear();
-    muMesh->uservert->reserve(3 * mesh->VertexCount());
-    muMesh->userface->clear();
-    muMesh->userface->reserve(mesh->IndexCount());
+    muMesh->uservert->resize(3 * mesh->VertexCount());
+    muMesh->userface->resize(mesh->IndexCount());
+    float *vertOut = muMesh->uservert->data();
+    int *faceOut = muMesh->userface->data();
 
     unsigned int vertexOffset = 0;
     for (unsigned int s = 0; s < mesh->SubMeshCount(); ++s)
@@ -471,19 +471,24 @@ struct ModelKinematicStructure
 
       for (unsigned int i = 0; i < subVertCount; ++i)
       {
-        muMesh->uservert->push_back(static_cast<float>(subVerts[i].X()));
-        muMesh->uservert->push_back(static_cast<float>(subVerts[i].Y()));
-        muMesh->uservert->push_back(static_cast<float>(subVerts[i].Z()));
+        *vertOut++ = static_cast<float>(subVerts[i].X());
+        *vertOut++ = static_cast<float>(subVerts[i].Y());
+        *vertOut++ = static_cast<float>(subVerts[i].Z());
       }
 
+      const int offset = static_cast<int>(vertexOffset);
       for (unsigned int i = 0; i < subIndexCount; ++i)
       {
-        muMesh->userface->push_back(
-            static_cast<int>(subIndices[i] + vertexOffset));
+        *faceOut++ = static_cast<int>(subIndices[i]) + offset;
       }
 
       vertexOffset += subVertCount;
     }
+
+    muMesh->uservert->resize(
+        static_cast<std::size_t>(vertOut - muMesh->uservert->data()));
+    muMesh->userface->resize(
+        static_cast<std::size_t>(faceOut - muMesh->userface->data()));
 
     return geom;
   }
