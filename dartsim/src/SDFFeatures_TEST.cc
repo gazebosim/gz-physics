@@ -29,6 +29,8 @@
 
 #include <tuple>
 
+#include <gz/common/MeshManager.hh>
+#include <gz/common/geospatial/ImageHeightmap.hh>
 #include <gz/plugin/Loader.hh>
 
 #include <gz/physics/FrameSemantics.hh>
@@ -36,6 +38,8 @@
 #include <gz/physics/Joint.hh>
 #include <gz/physics/RequestEngine.hh>
 #include <gz/physics/RevoluteJoint.hh>
+#include <gz/physics/heightmap/HeightmapShape.hh>
+#include <gz/physics/mesh/MeshShape.hh>
 
 #include <gz/physics/sdf/ConstructCollision.hh>
 #include <gz/physics/sdf/ConstructJoint.hh>
@@ -51,6 +55,7 @@
 #include <sdf/Root.hh>
 #include <sdf/World.hh>
 
+#include <test/Resources.hh>
 #include <test/Utils.hh>
 #include "test/common_test/Worlds.hh"
 #include "Worlds.hh"
@@ -65,6 +70,8 @@ struct TestFeatureList : physics::FeatureList<
     physics::SetBasicJointState,
     physics::LinkFrameSemantics,
     physics::dartsim::RetrieveWorld,
+    physics::heightmap::AttachHeightmapShapeFeature,
+    physics::mesh::AttachMeshShapeFeature,
     physics::sdf::ConstructSdfCollision,
     physics::sdf::ConstructSdfJoint,
     physics::sdf::ConstructSdfLink,
@@ -980,4 +987,65 @@ TEST_P(SDFFeatures_TEST, Shapes)
     EXPECT_EQ(name, skeleton->getName());
     ASSERT_EQ(1u, skeleton->getNumBodyNodes());
   }
+}
+
+/////////////////////////////////////////////////
+// dartsim does not construct mesh and heightmap shapes from SDF. The physics
+// consumer attaches them later, and they should still get the surface
+// properties of their SDF collision.
+TEST_P(SDFFeatures_TEST, MeshAndHeightmapSurface)
+{
+  WorldPtr world = this->LoadWorld(dartsim::worlds::kMeshHeightmapSurfaceSdf);
+  ASSERT_NE(nullptr, world);
+
+  auto model = world->GetModel("terrain");
+  ASSERT_NE(nullptr, model);
+  auto link = model->GetLink("link");
+  ASSERT_NE(nullptr, link);
+  EXPECT_EQ(0u, link->GetShapeCount());
+
+  auto *mesh = common::MeshManager::Instance()->Load(
+      physics::test::resources::kChassisDae);
+  ASSERT_NE(nullptr, mesh);
+  EXPECT_NE(nullptr, link->AttachMeshShape("mesh", *mesh));
+  EXPECT_NE(nullptr, link->AttachMeshShape("mesh_default_surface", *mesh));
+
+  common::ImageHeightmap heightmap;
+  ASSERT_EQ(0, heightmap.Load(physics::test::resources::kHeightmapBowlPng));
+  EXPECT_NE(nullptr, link->AttachHeightmapShape("heightmap", heightmap,
+      Eigen::Isometry3d::Identity(), Eigen::Vector3d(129, 129, 10)));
+
+#if DART_VERSION_AT_LEAST(6, 10, 0)
+  auto dartWorld = world->GetDartsimWorld();
+  ASSERT_NE(nullptr, dartWorld);
+  const auto skeleton = dartWorld->getSkeleton("terrain");
+  ASSERT_NE(nullptr, skeleton);
+
+  const auto *meshNode = skeleton->getShapeNode("link:mesh");
+  ASSERT_NE(nullptr, meshNode);
+  const auto *meshAspect = meshNode->getDynamicsAspect();
+  ASSERT_NE(nullptr, meshAspect);
+  EXPECT_DOUBLE_EQ(0.1, meshAspect->getPrimaryFrictionCoeff());
+  EXPECT_DOUBLE_EQ(0.2, meshAspect->getSecondaryFrictionCoeff());
+  EXPECT_DOUBLE_EQ(0.3, meshAspect->getPrimarySlipCompliance());
+  EXPECT_DOUBLE_EQ(0.4, meshAspect->getSecondarySlipCompliance());
+  EXPECT_EQ(Eigen::Vector3d::UnitY(), meshAspect->getFirstFrictionDirection());
+  EXPECT_DOUBLE_EQ(0.5, meshAspect->getRestitutionCoeff());
+
+  const auto *defaultNode = skeleton->getShapeNode("link:mesh_default_surface");
+  ASSERT_NE(nullptr, defaultNode);
+  const auto *defaultAspect = defaultNode->getDynamicsAspect();
+  ASSERT_NE(nullptr, defaultAspect);
+  EXPECT_DOUBLE_EQ(1.0, defaultAspect->getPrimaryFrictionCoeff());
+  EXPECT_DOUBLE_EQ(1.0, defaultAspect->getSecondaryFrictionCoeff());
+  EXPECT_DOUBLE_EQ(0.0, defaultAspect->getRestitutionCoeff());
+
+  const auto *heightmapNode = skeleton->getShapeNode("link:heightmap");
+  ASSERT_NE(nullptr, heightmapNode);
+  const auto *heightmapAspect = heightmapNode->getDynamicsAspect();
+  ASSERT_NE(nullptr, heightmapAspect);
+  EXPECT_DOUBLE_EQ(0.6, heightmapAspect->getPrimaryFrictionCoeff());
+  EXPECT_DOUBLE_EQ(0.7, heightmapAspect->getSecondaryFrictionCoeff());
+  EXPECT_DOUBLE_EQ(0.8, heightmapAspect->getRestitutionCoeff());
+#endif
 }

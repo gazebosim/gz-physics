@@ -43,6 +43,22 @@ namespace gz {
 namespace physics {
 namespace dartsim {
 
+namespace {
+/////////////////////////////////////////////////
+/// \brief Apply the surface properties that ConstructSdfCollision kept for
+/// the collision named _name, if any, to the ShapeNode attached for it.
+void ApplyPendingSurface(LinkInfo &_linkInfo, const std::string &_name,
+                         dart::dynamics::ShapeNode *_node)
+{
+  const auto it = _linkInfo.pendingSurfaces.find(_name);
+  if (it == _linkInfo.pendingSurfaces.end())
+    return;
+
+  _node->getDynamicsAspect()->setProperties(it->second);
+  _linkInfo.pendingSurfaces.erase(it);
+}
+}  // namespace
+
 /////////////////////////////////////////////////
 Pose3d ShapeFeatures::GetShapeRelativeTransform(
     const Identity &_shapeID) const
@@ -453,6 +469,7 @@ Identity ShapeFeatures::AttachHeightmapShape(
           heightmap, bn->getName() + ":" + _name);
 
   sn->setRelativeTransform(_pose);
+  ApplyPendingSurface(*this->ReferenceInterface<LinkInfo>(_linkID), _name, sn);
   const std::size_t shapeID = this->AddShape({sn, _name});
   return this->GenerateIdentity(shapeID, this->shapes.at(shapeID));
 }
@@ -517,6 +534,7 @@ Identity ShapeFeatures::AttachMeshShape(
           mesh, bn->getName() + ":" + _name);
 
   sn->setRelativeTransform(_pose);
+  ApplyPendingSurface(*this->ReferenceInterface<LinkInfo>(_linkID), _name, sn);
   const std::size_t shapeID = this->AddShape({sn, _name});
   return this->GenerateIdentity(shapeID, this->shapes.at(shapeID));
 }

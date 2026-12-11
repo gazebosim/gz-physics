@@ -35,6 +35,8 @@ namespace dartsim::worlds
 const auto kAddedMassSdf = DartsimTestWorld("added_mass.sdf");
 const auto kJointAcrossNestedModelsSdf =
   DartsimTestWorld("joint_across_nested_models.sdf");
+const auto kMeshHeightmapSurfaceSdf =
+  DartsimTestWorld("mesh_heightmap_surface.sdf");
 const auto kModelFramesSdf = DartsimTestWorld("model_frames.sdf");
 const auto kWorldFramesSdf = DartsimTestWorld("world_frames.sdf");
 const auto kWorldWithNestedModelJointToWorldSdf =

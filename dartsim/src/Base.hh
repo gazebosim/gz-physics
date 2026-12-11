@@ -22,6 +22,7 @@
 #include <dart/constraint/WeldJointConstraint.hpp>
 #include <dart/dynamics/BodyNode.hpp>
 #include <dart/dynamics/FreeJoint.hpp>
+#include <dart/dynamics/ShapeFrame.hpp>
 #include <dart/dynamics/SimpleFrame.hpp>
 #include <dart/dynamics/Skeleton.hpp>
 #include <dart/simulation/World.hpp>
@@ -86,6 +87,13 @@ struct LinkInfo
   /// \brief Cached pose from the previous physics step, used for performance
   /// optimization.
   std::optional<math::Pose3d> prevPose;
+  /// \brief Contact surface properties of the collisions of this link whose
+  /// shape could not be constructed from SDF (e.g. meshes and heightmaps),
+  /// keyed by collision name. They are applied when the physics consumer
+  /// attaches a shape with the same name through AttachMeshShape or
+  /// AttachHeightmapShape.
+  std::unordered_map<std::string,
+      dart::dynamics::DynamicsAspect::PropertiesData> pendingSurfaces;
 };
 
 struct JointInfo

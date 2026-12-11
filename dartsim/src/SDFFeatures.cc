@@ -440,6 +440,81 @@ static ShapeAndTransform ConstructGeometry(
   return {nullptr};
 }
 
+#if DART_VERSION_AT_LEAST(6, 10, 0)
+/////////////////////////////////////////////////
+/// \brief Read the contact surface properties of a collision from its SDF.
+/// \param[in] _collision The collision. Its Element() must not be null.
+/// \param[in] _bn The BodyNode of the link of the collision.
+/// \return The properties for the DynamicsAspect of the collision's ShapeNode.
+static dart::dynamics::DynamicsAspect::PropertiesData GetSurfaceProperties(
+    const ::sdf::Collision &_collision,
+    const dart::dynamics::BodyNode *_bn)
+{
+  dart::dynamics::DynamicsAspect::PropertiesData properties;
+
+  // Calling GetElement creates a new element with default values if the element
+  // doesn't exist, so the following is okay.
+  // TODO(addisu) We are using the coefficient specified in the <ode> tag.
+  // Either add parameters specific to DART or generic to all physics engines.
+  const auto &odeFriction = _collision.Element()
+                                ->GetElement("surface")
+                                ->GetElement("friction")
+                                ->GetElement("ode");
+
+  // Like DynamicsAspect::setFrictionCoeff, mu sets both friction coefficients.
+  properties.mFrictionCoeff = odeFriction->Get<double>("mu");
+  properties.mSecondaryFrictionCoeff = properties.mFrictionCoeff;
+  if (odeFriction->HasElement("mu2"))
+  {
+    properties.mSecondaryFrictionCoeff = odeFriction->Get<double>("mu2");
+  }
+  if (odeFriction->HasElement("slip1"))
+  {
+    properties.mPrimarySlipCompliance = odeFriction->Get<double>("slip1");
+  }
+  if (odeFriction->HasElement("slip2"))
+  {
+    properties.mSecondarySlipCompliance = odeFriction->Get<double>("slip2");
+  }
+  if (odeFriction->HasElement("fdir1"))
+  {
+    auto frictionDirectionElem = odeFriction->GetElement("fdir1");
+    math::Vector3d fdir1 = frictionDirectionElem->Get<math::Vector3d>();
+    properties.mFirstFrictionDirection = math::eigen3::convert(fdir1);
+
+    std::string expressedIn = "gz:expressed_in";
+
+    if (frictionDirectionElem->HasAttribute(expressedIn))
+    {
+      auto skeleton = _bn->getSkeleton();
+      auto directionFrameBodyNode = skeleton->getBodyNode(
+        frictionDirectionElem->Get<std::string>(expressedIn));
+      if (nullptr != directionFrameBodyNode)
+      {
+        properties.mFirstFrictionDirectionFrame = directionFrameBodyNode;
+      }
+      else
+      {
+        gzwarn << "Failed to get body node for [" << _collision.Name()
+                << "], not setting friction direction frame." << std::endl;
+      }
+    }
+  }
+
+  const auto &surfaceBounce = _collision.Element()
+                                  ->GetElement("surface")
+                                  ->GetElement("bounce");
+
+  if (surfaceBounce->HasElement("restitution_coefficient"))
+  {
+    properties.mRestitutionCoeff =
+        surfaceBounce->Get<double>("restitution_coefficient");
+  }
+
+  return properties;
+}
+#endif
+
 }  // namespace
 
 /////////////////////////////////////////////////
@@ -913,6 +988,19 @@ Identity SDFFeatures::ConstructSdfCollision(
 
   if (!shape)
   {
+#if DART_VERSION_AT_LEAST(6, 10, 0)
+    // The physics consumer may attach a mesh or heightmap shape for this
+    // collision later through AttachMeshShape or AttachHeightmapShape, which
+    // don't get the SDF. Keep the surface properties of the collision so that
+    // they are applied to that shape.
+    if (_collision.Element())
+    {
+      auto *linkInfo = this->ReferenceInterface<LinkInfo>(_linkID);
+      linkInfo->pendingSurfaces[_collision.Name()] =
+          GetSurfaceProperties(_collision, linkInfo->link.get());
+    }
+#endif
+
     // The geometry element was empty, or the shape type is not supported
     gzdbg << "ConstructSdfCollision did not create the geometry element of "
           << "collision [" << _collision.Name() << "] at this stage. Mesh and "
@@ -937,67 +1025,19 @@ Identity SDFFeatures::ConstructSdfCollision(
 
   // Calling GetElement creates a new element with default values if the element
   // doesn't exist, so the following is okay.
-  // TODO(addisu) We are using the coefficient specified in the <ode> tag.
-  // Either add parameters specific to DART or generic to all physics engines.
   uint16_t collideBitmask = 0xFF;
   std::optional<uint16_t> categoryBitmask;
   if (_collision.Element())
   {
+#if DART_VERSION_AT_LEAST(6, 10, 0)
+    node->getDynamicsAspect()->setProperties(
+        GetSurfaceProperties(_collision, bn));
+#else
     const auto &odeFriction = _collision.Element()
                                   ->GetElement("surface")
                                   ->GetElement("friction")
                                   ->GetElement("ode");
 
-#if DART_VERSION_AT_LEAST(6, 10, 0)
-    auto aspect = node->getDynamicsAspect();
-    aspect->setFrictionCoeff(odeFriction->Get<double>("mu"));
-    if (odeFriction->HasElement("mu2"))
-    {
-      aspect->setSecondaryFrictionCoeff(odeFriction->Get<double>("mu2"));
-    }
-    if (odeFriction->HasElement("slip1"))
-    {
-      aspect->setPrimarySlipCompliance(odeFriction->Get<double>("slip1"));
-    }
-    if (odeFriction->HasElement("slip2"))
-    {
-      aspect->setSecondarySlipCompliance(odeFriction->Get<double>("slip2"));
-    }
-    if (odeFriction->HasElement("fdir1"))
-    {
-      auto frictionDirectionElem = odeFriction->GetElement("fdir1");
-      math::Vector3d fdir1 = frictionDirectionElem->Get<math::Vector3d>();
-      aspect->setFirstFrictionDirection(math::eigen3::convert(fdir1));
-
-      std::string expressedIn = "gz:expressed_in";
-
-      if (frictionDirectionElem->HasAttribute(expressedIn))
-      {
-        auto skeleton = bn->getSkeleton();
-        auto directionFrameBodyNode = skeleton->getBodyNode(
-          frictionDirectionElem->Get<std::string>(expressedIn));
-        if (nullptr != directionFrameBodyNode)
-        {
-          aspect->setFirstFrictionDirectionFrame(directionFrameBodyNode);
-        }
-        else
-        {
-          gzwarn << "Failed to get body node for [" << _collision.Name()
-                  << "], not setting friction direction frame." << std::endl;
-        }
-      }
-    }
-
-    const auto &surfaceBounce = _collision.Element()
-                                    ->GetElement("surface")
-                                    ->GetElement("bounce");
-
-    if (surfaceBounce->HasElement("restitution_coefficient"))
-    {
-      aspect->setRestitutionCoeff(
-          surfaceBounce->Get<double>("restitution_coefficient"));
-    }
-#else
     // We are setting the friction coefficient of a collision element
     // to be the coefficient for the whole link. If there are multiple collision
     // elements, the value of the last one will be the coefficient for the link.
