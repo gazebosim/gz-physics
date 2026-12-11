@@ -19,6 +19,8 @@
 
 #include <mujoco/mujoco.h>
 
+#include <cstddef>
+
 #include <gz/physics/FreeGroup.hh>
 
 #include "Base.hh"
@@ -28,13 +30,62 @@ namespace physics
 {
 namespace mujoco
 {
+namespace
+{
+/// \brief Find the canonical model that owns the root body (attached directly
+/// to worldbody) for the given model's free group, recursing into nested models
+/// when the model itself has no direct links.
+const ModelInfo *FindCanonicalFreeGroupModel(const ModelInfo *_modelInfo)
+{
+  if (!_modelInfo || !_modelInfo->worldInfo)
+    return nullptr;
+
+  const auto *worldInfo = _modelInfo->worldInfo;
+
+  if (_modelInfo->body)
+  {
+    if (worldInfo->body &&
+        mjs_getParent(_modelInfo->body->element) == worldInfo->body)
+    {
+      return _modelInfo;
+    }
+    return nullptr;
+  }
+
+  const auto &indexMap = worldInfo->models.indexInContainerToID;
+  auto it = indexMap.find(_modelInfo->entityId);
+  if (it == indexMap.end())
+    return nullptr;
+
+  for (std::size_t nestedId : it->second)
+  {
+    if (const auto nested = worldInfo->models.MaybeAt(nestedId))
+    {
+      if (const auto *canonical = FindCanonicalFreeGroupModel(nested->get()))
+        return canonical;
+    }
+  }
+  return nullptr;
+}
+}  // namespace
+
 /////////////////////////////////////////////////
 Identity FreeGroupFeatures::FindFreeGroupForModel(
     const Identity &_modelID) const
 {
-  // TODO(azeey): Implement checks to see if this model has a freegroup.
-
-  return _modelID;
+  const auto *modelInfo = this->ReferenceInterface<ModelInfo>(_modelID);
+  const auto *canonical = FindCanonicalFreeGroupModel(modelInfo);
+  if (!canonical)
+  {
+    return this->GenerateInvalidId();
+  }
+  if (canonical == modelInfo)
+  {
+    return _modelID;
+  }
+  return this->GenerateIdentity(
+      canonical->entityId,
+      canonical->worldInfo->models.at(canonical->entityId));
 }
 
 /////////////////////////////////////////////////
@@ -44,13 +95,18 @@ Identity FreeGroupFeatures::FindFreeGroupForLink(
   // TODO(azeey) This assumes the freegroup encompasses the entire model. Handle
   // the case where there could be multiple free groups within a model
   const auto *linkInfo = this->ReferenceInterface<LinkInfo>(_linkID);
-  auto modelInfo = linkInfo->modelInfo.lock();
-  if (!modelInfo)
+  const auto ownerModel = linkInfo->modelInfo.lock();
+  for (const ModelInfo *modelInfo = ownerModel.get(); modelInfo;
+       modelInfo = modelInfo->parentModelInfo)
   {
-    return this->GenerateInvalidId();
+    if (const auto *canonical = FindCanonicalFreeGroupModel(modelInfo))
+    {
+      return this->GenerateIdentity(
+          canonical->entityId,
+          canonical->worldInfo->models.at(canonical->entityId));
+    }
   }
-
-  return this->GenerateIdentity(modelInfo->entityId, modelInfo);
+  return this->GenerateInvalidId();
 }
 
 /////////////////////////////////////////////////
