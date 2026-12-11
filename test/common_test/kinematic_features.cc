@@ -3607,6 +3607,230 @@ TEST_F(KinematicFreeGroupTestFeaturesList, KinematicChildWeldedToStatic)
   }
 }
 
+using KinematicWrenchFeaturesList = gz::physics::FeatureList<
+  gz::physics::sdf::ConstructSdfWorld,
+  gz::physics::ForwardStep,
+  gz::physics::GetModelFromWorld,
+  gz::physics::GetLinkFromModel,
+  gz::physics::GetJointFromModel,
+  gz::physics::GetJointTransmittedWrench,
+  gz::physics::KinematicLink
+>;
+
+using KinematicWrenchTestFeaturesList =
+    KinematicFeaturesTest<KinematicWrenchFeaturesList>;
+
+/////////////////////////////////////////////////
+TEST_F(KinematicWrenchTestFeaturesList, KinematicFixedBaseGravityWrench)
+{
+  // Setting kinematic links on a fixed-base model should not leave
+  // gravitational forces active on them (e.g. reported as transmitted wrench
+  // on a joint), whether or not the fixed base is also marked kinematic, and
+  // making a link dynamic again should restore gravity.
+  const std::string sdfStr = R"(
+  <sdf version="1.9">
+    <world name="kinematic_gravity_wrench">
+      <gravity>0 0 -9.8</gravity>
+      <model name="arm_model">
+        <link name="base">
+          <inertial>
+            <mass>1.0</mass>
+            <inertia>
+              <ixx>0.1</ixx><iyy>0.1</iyy><izz>0.1</izz>
+            </inertia>
+          </inertial>
+          <collision name="base_col">
+            <geometry><box><size>0.2 0.2 0.2</size></box></geometry>
+          </collision>
+        </link>
+        <link name="arm">
+          <pose>0 0 1.0 0 0 0</pose>
+          <inertial>
+            <mass>2.0</mass>
+            <inertia>
+              <ixx>0.1</ixx><iyy>0.1</iyy><izz>0.1</izz>
+            </inertia>
+          </inertial>
+          <collision name="arm_col">
+            <geometry><box><size>0.2 0.2 0.2</size></box></geometry>
+          </collision>
+        </link>
+        <joint name="world_fixed" type="fixed">
+          <parent>world</parent>
+          <child>base</child>
+        </joint>
+        <joint name="arm_joint" type="revolute">
+          <parent>base</parent>
+          <child>arm</child>
+          <axis><xyz>0 1 0</xyz></axis>
+        </joint>
+      </model>
+    </world>
+  </sdf>)";
+
+  for (const std::string &name : this->pluginNames)
+  {
+    std::cout << "Testing plugin: " << name << std::endl;
+    gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
+
+    auto engine =
+        gz::physics::RequestEngine3d<KinematicWrenchFeaturesList>::From(plugin);
+    ASSERT_NE(nullptr, engine);
+
+    sdf::Root root;
+    const sdf::Errors errors = root.LoadSdfString(sdfStr);
+    ASSERT_TRUE(errors.empty()) << errors.front();
+
+    auto world = engine->ConstructWorld(*root.WorldByIndex(0));
+    ASSERT_NE(nullptr, world);
+
+    auto model = world->GetModel("arm_model");
+    ASSERT_NE(nullptr, model);
+    auto base = model->GetLink("base");
+    auto arm = model->GetLink("arm");
+    auto armJoint = model->GetJoint("arm_joint");
+    ASSERT_NE(nullptr, base);
+    ASSERT_NE(nullptr, arm);
+    ASSERT_NE(nullptr, armJoint);
+
+    // Kinematic arm on a fixed base (without marking base kinematic).
+    arm->SetKinematic(true);
+    EXPECT_FALSE(base->GetKinematic());
+    EXPECT_TRUE(arm->GetKinematic());
+
+    StepKinematicWorld(world, 10);
+
+    auto wrench = armJoint->GetTransmittedWrench();
+    EXPECT_NEAR(0.0, wrench.force.x(), 1e-3);
+    EXPECT_NEAR(0.0, wrench.force.y(), 1e-3);
+    EXPECT_NEAR(0.0, wrench.force.z(), 1e-3);
+    EXPECT_NEAR(0.0, wrench.torque.x(), 1e-3);
+    EXPECT_NEAR(0.0, wrench.torque.y(), 1e-3);
+    EXPECT_NEAR(0.0, wrench.torque.z(), 1e-3);
+
+    // Marking the fixed base kinematic as well keeps gravity wrench zero.
+    base->SetKinematic(true);
+    EXPECT_TRUE(base->GetKinematic());
+    StepKinematicWorld(world, 10);
+
+    wrench = armJoint->GetTransmittedWrench();
+    EXPECT_NEAR(0.0, wrench.force.x(), 1e-3);
+    EXPECT_NEAR(0.0, wrench.force.y(), 1e-3);
+    EXPECT_NEAR(0.0, wrench.force.z(), 1e-3);
+    EXPECT_NEAR(0.0, wrench.torque.x(), 1e-3);
+    EXPECT_NEAR(0.0, wrench.torque.y(), 1e-3);
+    EXPECT_NEAR(0.0, wrench.torque.z(), 1e-3);
+
+    // Making the arm dynamic again restores gravity on the joint wrench.
+    arm->SetKinematic(false);
+    EXPECT_FALSE(arm->GetKinematic());
+    StepKinematicWorld(world, 10);
+
+    wrench = armJoint->GetTransmittedWrench();
+    EXPECT_NEAR(0.0, wrench.force.x(), 1e-2);
+    EXPECT_NEAR(0.0, wrench.force.y(), 1e-2);
+    EXPECT_NEAR(2.0 * std::abs(kGravity), wrench.force.z(), 1e-2);
+
+    // Making the arm kinematic again clears gravity on the joint wrench.
+    arm->SetKinematic(true);
+    EXPECT_TRUE(arm->GetKinematic());
+    StepKinematicWorld(world, 10);
+
+    wrench = armJoint->GetTransmittedWrench();
+    EXPECT_NEAR(0.0, wrench.force.x(), 1e-3);
+    EXPECT_NEAR(0.0, wrench.force.y(), 1e-3);
+    EXPECT_NEAR(0.0, wrench.force.z(), 1e-3);
+    EXPECT_NEAR(0.0, wrench.torque.x(), 1e-3);
+    EXPECT_NEAR(0.0, wrench.torque.y(), 1e-3);
+    EXPECT_NEAR(0.0, wrench.torque.z(), 1e-3);
+  }
+}
+
+/////////////////////////////////////////////////
+TEST_F(SetKinematicTestFeaturesList, DynamicBaseKinematicChildFreeFall)
+{
+  // A kinematic child link attached to a floating dynamic base must still have
+  // gravity applied so that the coupled body free-falls at gravitational
+  // acceleration rather than reduced acceleration
+  // m_base / (m_base + m_child) * g.
+  for (const std::string &name : this->pluginNames)
+  {
+    std::cout << "Testing plugin: " << name << std::endl;
+    gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
+
+    auto engine = gz::physics::RequestEngine3d<SetKinematicFeaturesList>::
+        From(plugin);
+    ASSERT_NE(nullptr, engine);
+
+    sdf::Root root;
+    sdf::Errors errors = root.Load(common_test::worlds::kEmptySdf);
+    ASSERT_TRUE(errors.empty()) << errors.front();
+    auto world = engine->ConstructWorld(*root.WorldByIndex(0));
+    ASSERT_NE(nullptr, world);
+
+    ConstructModelFromString(world, R"(
+    <sdf version="1.6">
+      <model name="M1">
+        <pose>0 0 10 0 0 0</pose>
+        <link name="base">
+          <inertial>
+            <mass>1.0</mass>
+            <inertia>
+              <ixx>0.1</ixx><iyy>0.1</iyy><izz>0.1</izz>
+            </inertia>
+          </inertial>
+          <collision name="collision">
+            <geometry>
+              <box><size>0.2 0.2 0.2</size></box>
+            </geometry>
+          </collision>
+        </link>
+        <link name="arm">
+          <kinematic>true</kinematic>
+          <pose>0 0 0.5 0 0 0</pose>
+          <inertial>
+            <mass>2.0</mass>
+            <inertia>
+              <ixx>0.1</ixx><iyy>0.1</iyy><izz>0.1</izz>
+            </inertia>
+          </inertial>
+          <collision name="collision">
+            <geometry>
+              <box><size>0.2 0.2 0.2</size></box>
+            </geometry>
+          </collision>
+        </link>
+        <joint name="arm_joint" type="revolute">
+          <parent>base</parent>
+          <child>arm</child>
+          <axis>
+            <xyz>0 1 0</xyz>
+          </axis>
+        </joint>
+      </model>
+    </sdf>)");
+
+    auto model = world->GetModel("M1");
+    ASSERT_NE(nullptr, model);
+    auto base = model->GetLink("base");
+    auto arm = model->GetLink("arm");
+    ASSERT_NE(nullptr, base);
+    ASSERT_NE(nullptr, arm);
+    EXPECT_FALSE(base->GetKinematic());
+    EXPECT_TRUE(arm->GetKinematic());
+
+    const double time = 0.5;
+    StepKinematicWorld(world, static_cast<std::size_t>(time / kStepSize));
+
+    const double expectedBaseZ = 10.0 + 0.5 * kGravity * time * time;
+    const double expectedArmZ = 10.5 + 0.5 * kGravity * time * time;
+    EXPECT_NEAR(expectedBaseZ, LinkWorldPose(base).Z(), 2e-2);
+    EXPECT_NEAR(expectedArmZ, LinkWorldPose(arm).Z(), 2e-2);
+    EXPECT_NEAR(kGravity * time,
+        base->FrameDataRelativeToWorld().linearVelocity.z(), 2e-2);
+  }
+}
+
 int main(int argc, char *argv[])
 {
   ::testing::InitGoogleTest(&argc, argv);
