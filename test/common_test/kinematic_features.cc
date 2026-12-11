@@ -1771,6 +1771,133 @@ TEST_F(KinematicJointWrenchTestFeaturesList, KinematicChainDynamicChildWrench)
 }
 
 /////////////////////////////////////////////////
+TEST_F(KinematicJointWrenchTestFeaturesList, FullyKinematicChainZeroWrench)
+{
+  // A fully kinematic chain (kinematic base and kinematic links) has zero
+  // spatial acceleration and zero external/bias spatial forces in ABA, so its
+  // transmitted joint wrenches and joint forces must be identically zero —
+  // including on the last link of a multibody (where Bullet's ABA kinematic
+  // branch has an off-by-one zeroAccSpatFrc[i] instead of [i + 1] bug).
+  // Meanwhile, a dynamic branch attached to the same kinematic base must still
+  // report its real transmitted wrench.
+  for (const std::string &name : this->pluginNames)
+  {
+    std::cout << "Testing plugin: " << name << std::endl;
+    gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
+
+    auto engine = gz::physics::RequestEngine3d<
+        KinematicJointWrenchFeaturesList>::From(plugin);
+    ASSERT_NE(nullptr, engine);
+
+    sdf::Root root;
+    sdf::Errors errors = root.Load(common_test::worlds::kEmptySdf);
+    ASSERT_TRUE(errors.empty()) << errors.front();
+    auto world = engine->ConstructWorld(*root.WorldByIndex(0));
+    ASSERT_NE(nullptr, world);
+
+    // Construct the model with a dynamic link first so its ABA pass populates
+    // non-zero spatial forces on the stack/scratch buffers immediately before
+    // `kinematic_fixed` is stepped, exposing Bullet's uninitialized
+    // `zeroAccSpatFrc[i + 1]` read reliably on Linux as well as Windows.
+    ConstructModelFromString(world, R"(
+    <sdf version="1.6">
+      <model name="kinematic_branching">
+        <pose>2 0 0 0 0 0</pose>
+        <link name="base">
+          <kinematic>true</kinematic>
+          <inertial>
+            <mass>5.0</mass>
+          </inertial>
+        </link>
+        <link name="kin_arm">
+          <kinematic>true</kinematic>
+          <pose>0 0 0.5 0 0 0</pose>
+          <inertial>
+            <mass>1.0</mass>
+          </inertial>
+        </link>
+        <link name="dyn_hand">
+          <pose>0 0 -0.5 0 0 0</pose>
+          <inertial>
+            <mass>2.0</mass>
+            <inertia>
+              <ixx>0.02</ixx>
+              <iyy>0.02</iyy>
+              <izz>0.02</izz>
+            </inertia>
+          </inertial>
+        </link>
+        <joint name="kin_joint" type="revolute">
+          <parent>base</parent>
+          <child>kin_arm</child>
+          <axis>
+            <xyz>0 0 1</xyz>
+          </axis>
+        </joint>
+        <joint name="dyn_joint" type="fixed">
+          <parent>base</parent>
+          <child>dyn_hand</child>
+        </joint>
+      </model>
+    </sdf>)");
+
+    ConstructModelFromString(world, R"(
+    <sdf version="1.6">
+      <model name="kinematic_fixed">
+        <link name="base">
+          <kinematic>true</kinematic>
+          <inertial>
+            <mass>1.0</mass>
+          </inertial>
+        </link>
+        <link name="tool">
+          <kinematic>true</kinematic>
+          <inertial>
+            <mass>1.0</mass>
+          </inertial>
+        </link>
+        <joint name="ft_joint" type="fixed">
+          <parent>base</parent>
+          <child>tool</child>
+        </joint>
+      </model>
+    </sdf>)");
+
+    auto fixedModel = world->GetModel("kinematic_fixed");
+    ASSERT_NE(nullptr, fixedModel);
+    auto ftJoint = fixedModel->GetJoint("ft_joint");
+    ASSERT_NE(nullptr, ftJoint);
+
+    auto branchModel = world->GetModel("kinematic_branching");
+    ASSERT_NE(nullptr, branchModel);
+    auto kinJoint = branchModel->GetJoint("kin_joint");
+    ASSERT_NE(nullptr, kinJoint);
+    auto dynJoint = branchModel->GetJoint("dyn_joint");
+    ASSERT_NE(nullptr, dynJoint);
+
+    StepKinematicWorld(world, 10);
+
+    const gz::physics::Wrench3d zeroWrench{
+        gz::physics::Vector3d::Zero(), gz::physics::Vector3d::Zero()};
+
+    const auto ftWrench = ftJoint->GetTransmittedWrench();
+    EXPECT_TRUE(gz::physics::test::Equal(zeroWrench, ftWrench, 1e-6))
+        << "ftWrench.force: " << ftWrench.force.transpose()
+        << " torque: " << ftWrench.torque.transpose();
+
+    const auto kinWrench = kinJoint->GetTransmittedWrench();
+    EXPECT_TRUE(gz::physics::test::Equal(zeroWrench, kinWrench, 1e-6))
+        << "kinWrench.force: " << kinWrench.force.transpose()
+        << " torque: " << kinWrench.torque.transpose();
+    EXPECT_NEAR(0.0, kinJoint->GetForce(0), 1e-6);
+
+    const auto dynWrench = dynJoint->GetTransmittedWrench();
+    const double expectedWeight = 2.0 * std::abs(kGravity);
+    EXPECT_NEAR(expectedWeight, dynWrench.force.norm(), 0.05 * expectedWeight);
+  }
+}
+
+/////////////////////////////////////////////////
 TEST_F(KinematicJointTestFeaturesList, KinematicLinksPrismaticJointCommands)
 {
   // Two kinematic links connected by a vertical prismatic joint. Gravity acts
