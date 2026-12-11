@@ -150,6 +150,15 @@ static void CopyStandardJointAxisProperties(
   _properties.mForceUpperLimits[_index] =  infIfNeg(_sdfAxis->Effort());
   _properties.mVelocityLowerLimits[_index] = -infIfNeg(_sdfAxis->MaxVelocity());
   _properties.mVelocityUpperLimits[_index] =  infIfNeg(_sdfAxis->MaxVelocity());
+#ifdef DART_HAS_JOINT_ARMATURE
+  _properties.mArmatures[_index] = _sdfAxis->Armature();
+#else
+  if (_sdfAxis->Armature() > 0.0)
+  {
+    gzwarn << "Joint axis armature [" << _sdfAxis->Armature()
+           << "] is ignored: this version of DART does not support it.\n";
+  }
+#endif
 
   // TODO(MXG): Can dartsim support "Stiffness" and "Dissipation"?
 }

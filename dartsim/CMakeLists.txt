@@ -49,6 +49,25 @@ else()
   message(STATUS "The version of DART does not support Contact constraint customizations.")
 endif()
 
+# Joint armature (an inertia added to a degree of freedom) was added to DART
+# after 6.20. Check for the API to detect if the feature is available.
+include(CheckCXXSourceCompiles)
+set(CMAKE_REQUIRED_LIBRARIES ${DART_LIBRARIES})
+check_cxx_source_compiles("
+#include <dart/dynamics/Joint.hpp>
+int main()
+{
+  auto setArmature = &dart::dynamics::Joint::setArmature;
+  (void)setArmature;
+  return 0;
+}" DART_HAS_JOINT_ARMATURE)
+unset(CMAKE_REQUIRED_LIBRARIES)
+if (DART_HAS_JOINT_ARMATURE)
+  target_compile_definitions(${dartsim_plugin} PRIVATE DART_HAS_JOINT_ARMATURE)
+else()
+  message(STATUS "The version of DART does not support joint armature.")
+endif()
+
 # Note that plugins are currently being installed in 2 places: /lib and the engine-plugins dir
 install(TARGETS ${dartsim_plugin} DESTINATION ${GZ_PHYSICS_ENGINE_RELATIVE_INSTALL_DIR})
 
@@ -82,6 +101,10 @@ foreach(test ${tests})
 
   if (DART_HAS_CONTACT_SURFACE_HEADER)
     target_compile_definitions(${test} PRIVATE DART_HAS_CONTACT_SURFACE)
+  endif()
+
+  if (DART_HAS_JOINT_ARMATURE)
+    target_compile_definitions(${test} PRIVATE DART_HAS_JOINT_ARMATURE)
   endif()
 
   # Helps when we want to build a single test after making changes to dartsim_plugin

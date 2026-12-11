@@ -74,5 +74,6 @@ const auto kNestedModelSelfCollideSdf =
   CommonTestWorld("nested_model_self_collide.sdf");
 const auto kMultipleObjectsComplexSdf =
   CommonTestWorld("multiple_objects_complex.sdf");
+const auto kJointArmatureSdf = CommonTestWorld("joint_armature.sdf");
 }  // namespace common_test::worlds
 #endif  // COMMON_TEST_WORLDS_WORLDS_HH_

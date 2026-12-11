@@ -364,6 +364,36 @@ TEST_P(SDFFeatures_TEST, TopLevelModelWithNonZeroRootLinkPose)
 }
 
 /////////////////////////////////////////////////
+TEST_P(SDFFeatures_TEST, JointArmature)
+{
+  using gz::physics::mujoco::Base;
+  WorldPtr world = this->LoadWorld(common_test::worlds::kJointArmatureSdf);
+  ASSERT_NE(nullptr, world);
+
+  auto *worldInfo = static_cast<physics::mujoco::WorldInfo *>(
+      world->FullIdentity().ref.get());
+  auto *m = worldInfo->mjModelObj;
+  auto *spec = worldInfo->mjSpecObj;
+  ASSERT_NE(nullptr, m);
+  ASSERT_NE(nullptr, spec);
+
+  auto checkArmature = [&](const std::string &_model, double _armature)
+  {
+    const std::string name = Base::JoinNames(_model, "joint");
+    auto *joint = mjs_asJoint(
+        mjs_findElement(spec, mjtObj::mjOBJ_JOINT, name.c_str()));
+    ASSERT_NE(nullptr, joint);
+    EXPECT_DOUBLE_EQ(_armature, joint->armature);
+
+    const int jointId = mj_name2id(m, mjOBJ_JOINT, name.c_str());
+    ASSERT_NE(-1, jointId);
+    EXPECT_DOUBLE_EQ(_armature, m->dof_armature[m->jnt_dofadr[jointId]]);
+  };
+  checkArmature("hinge_with_armature", 0.0072);
+  checkArmature("hinge_without_armature", 0.0);
+}
+
+/////////////////////////////////////////////////
 TEST_P(SDFFeatures_TEST, UniversalJoint)
 {
   common::Console::SetVerbosity(4);

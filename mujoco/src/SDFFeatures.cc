@@ -144,6 +144,7 @@ void copyStandardJointAxisProperties(
   _joint->frictionloss = _sdfAxis->Friction();
   _joint->springref = _sdfAxis->SpringReference();
   _joint->stiffness[0] = _sdfAxis->SpringStiffness();
+  _joint->armature = _sdfAxis->Armature();
   _joint->limited = (!std::isinf(_sdfAxis->Lower()) &&
                      !std::isinf(_sdfAxis->Upper()))
                         ? mjLIMITED_TRUE
