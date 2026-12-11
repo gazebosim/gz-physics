@@ -1,0 +1,57 @@
+<?xml version="1.0"?>
+<sdf version="1.11">
+  <world name="mesh_heightmap_surface">
+    <model name="terrain">
+      <static>true</static>
+      <link name="link">
+        <collision name="mesh">
+          <geometry>
+            <mesh>
+              <uri>chassis.dae</uri>
+            </mesh>
+          </geometry>
+          <surface>
+            <friction>
+              <ode>
+                <mu>0.1</mu>
+                <mu2>0.2</mu2>
+                <fdir1>0 1 0</fdir1>
+                <slip1>0.3</slip1>
+                <slip2>0.4</slip2>
+              </ode>
+            </friction>
+            <bounce>
+              <restitution_coefficient>0.5</restitution_coefficient>
+            </bounce>
+          </surface>
+        </collision>
+        <collision name="mesh_default_surface">
+          <geometry>
+            <mesh>
+              <uri>chassis.dae</uri>
+            </mesh>
+          </geometry>
+        </collision>
+        <collision name="heightmap">
+          <geometry>
+            <heightmap>
+              <uri>heightmap_bowl.png</uri>
+              <size>129 129 10</size>
+            </heightmap>
+          </geometry>
+          <surface>
+            <friction>
+              <ode>
+                <mu>0.6</mu>
+                <mu2>0.7</mu2>
+              </ode>
+            </friction>
+            <bounce>
+              <restitution_coefficient>0.8</restitution_coefficient>
+            </bounce>
+          </surface>
+        </collision>
+      </link>
+    </model>
+  </world>
+</sdf>

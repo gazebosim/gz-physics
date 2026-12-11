@@ -201,6 +201,7 @@ cc_test(
         "worlds",
         "//dartsim:libgz-physics-dartsim-plugin.so",
         "//test:common_test_worlds",
+        "//test:resources",
     ],
     env = {
         "GZ_BAZEL": "1",
