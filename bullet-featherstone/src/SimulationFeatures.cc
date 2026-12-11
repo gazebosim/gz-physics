@@ -458,6 +458,18 @@ void restoreKinematicJointVelocities(
 /// ancestors and descendants are all kinematic, both spatial acceleration and
 /// zero-acceleration spatial force are identically zero, so its reaction
 /// wrench must be zero.
+///
+/// Known limitations that require an upstream Bullet fix (changing
+/// `zeroAccSpatFrc[i].setZero()` to `zeroAccSpatFrc[i + 1].setZero()`):
+/// 1) A kinematic link (with all-kinematic ancestors up to a kinematic base)
+///    that has a dynamic child: the dynamic child's reaction force is added
+///    onto the uninitialized `zeroAccSpatFrc[i + 1]` in ABA's downward pass,
+///    so the parent link's feedback cannot be recovered post-step.
+/// 2) A non-kinematic link indexed immediately before a link whose ancestors
+///    (including the base) are all kinematic (e.g. a kinematic base with
+///    dynamic link 0 and kinematic link 1): link `i + 1` runs
+///    `zeroAccSpatFrc[i + 1].setZero()`, clobbering link `i`'s spatial forces
+///    for the entire ABA pass.
 /// \param[in] _world Bullet world whose multibodies are cleaned up.
 void clearFullyKinematicJointFeedback(btMultiBodyDynamicsWorld *_world)
 {
