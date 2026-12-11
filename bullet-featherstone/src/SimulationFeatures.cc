@@ -445,6 +445,57 @@ void restoreKinematicJointVelocities(
         entry.vel);
   }
 }
+
+/////////////////////////////////////////////////
+/// \brief Zero joint feedback on links whose ancestors (including the base)
+/// and descendants are all kinematic.
+/// In Bullet's
+/// btMultiBody::computeAccelerationsArticulatedBodyAlgorithmMultiDof, the
+/// kinematic branch zeroes `zeroAccSpatFrc[i]` instead of
+/// `zeroAccSpatFrc[i + 1]`, leaving the last kinematic link's entry
+/// uninitialized when `m_scratch_v` is resized and copying uninitialized
+/// memory into `m_jointFeedback->m_reactionForces`. For a link whose
+/// ancestors and descendants are all kinematic, both spatial acceleration and
+/// zero-acceleration spatial force are identically zero, so its reaction
+/// wrench must be zero.
+///
+/// Known limitations that require an upstream Bullet fix (changing
+/// `zeroAccSpatFrc[i].setZero()` to `zeroAccSpatFrc[i + 1].setZero()`):
+/// 1) A kinematic link (with all-kinematic ancestors up to a kinematic base)
+///    that has a dynamic child: the dynamic child's reaction force is added
+///    onto the uninitialized `zeroAccSpatFrc[i + 1]` in ABA's downward pass,
+///    so the parent link's feedback cannot be recovered post-step.
+/// 2) A non-kinematic link indexed immediately before a link whose ancestors
+///    (including the base) are all kinematic (e.g. a kinematic base with
+///    dynamic link 0 and kinematic link 1): link `i + 1` runs
+///    `zeroAccSpatFrc[i + 1].setZero()`, clobbering link `i`'s spatial forces
+///    for the entire ABA pass.
+/// \param[in] _world Bullet world whose multibodies are cleaned up.
+void clearFullyKinematicJointFeedback(btMultiBodyDynamicsWorld *_world)
+{
+  for (int b = 0; b < _world->getNumMultibodies(); ++b)
+  {
+    auto *body = _world->getMultiBody(b);
+    if (!body || !body->isBaseKinematic() || body->getNumLinks() <= 0)
+      continue;
+
+    const int numLinks = body->getNumLinks();
+    std::vector<bool> subtreeKinematic(numLinks, true);
+    for (int i = numLinks - 1; i >= 0; --i)
+    {
+      if (!subtreeKinematic[i] || !body->isLinkAndAllAncestorsKinematic(i))
+      {
+        const int parent = body->getLink(i).m_parent;
+        if (parent >= 0)
+          subtreeKinematic[parent] = false;
+      }
+      else if (auto *feedback = body->getLink(i).m_jointFeedback)
+      {
+        feedback->m_reactionForces.setZero();
+      }
+    }
+  }
+}
 #endif
 
 /////////////////////////////////////////////////
@@ -611,6 +662,9 @@ void SimulationFeatures::WorldForwardStep(
   // Pin the joint velocities of kinematic child joints to the commanded
   // values.
   restoreKinematicJointVelocities(kinematicJointVels);
+  // Work around Bullet's off-by-one zeroAccSpatFrc[i].setZero() bug in ABA
+  // that leaves m_jointFeedback uninitialized on kinematic leaf links.
+  clearFullyKinematicJointFeedback(worldInfo->world.get());
 #endif
 
   // Reset joint velocity target after each step to be consistent with dart's
