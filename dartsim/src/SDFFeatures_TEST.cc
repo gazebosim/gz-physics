@@ -417,6 +417,44 @@ TEST_P(SDFFeatures_TEST, CheckDartsimData)
 }
 
 /////////////////////////////////////////////////
+// The armature of a joint axis adds to the inertia of its degree of freedom.
+TEST_P(SDFFeatures_TEST, JointArmature)
+{
+  WorldPtr world = this->LoadWorld(common_test::worlds::kJointArmatureSdf);
+  ASSERT_NE(nullptr, world);
+
+  dart::simulation::WorldPtr dartWorld = world->GetDartsimWorld();
+  ASSERT_NE(nullptr, dartWorld);
+
+  const auto withArmature = dartWorld->getSkeleton("hinge_with_armature");
+  const auto withoutArmature =
+      dartWorld->getSkeleton("hinge_without_armature");
+  ASSERT_NE(nullptr, withArmature);
+  ASSERT_NE(nullptr, withoutArmature);
+  auto *dof = withArmature->getJoint("joint")->getDof(0);
+  auto *dofNoArmature = withoutArmature->getJoint("joint")->getDof(0);
+
+#ifdef DART_HAS_JOINT_ARMATURE
+  EXPECT_DOUBLE_EQ(0.0072, dof->getArmature());
+  EXPECT_DOUBLE_EQ(0.0, dofNoArmature->getArmature());
+  const double expectedInertia = 0.0004 + 0.0072;
+#else
+  const double expectedInertia = 0.0004;
+#endif
+
+  // Apply the same torque to both joints for one step: the joint
+  // acceleration is the torque divided by the inertia of the degree of
+  // freedom.
+  const double torque = 0.01;
+  dof->setForce(torque);
+  dofNoArmature->setForce(torque);
+  dartWorld->step();
+  const double dt = dartWorld->getTimeStep();
+  EXPECT_NEAR(torque / expectedInertia * dt, dof->getVelocity(), 1e-9);
+  EXPECT_NEAR(torque / 0.0004 * dt, dofNoArmature->getVelocity(), 1e-9);
+}
+
+/////////////////////////////////////////////////
 // Test that joint limits are working by running the simulation
 TEST_P(SDFFeatures_TEST, CheckJointLimitEnforcement)
 {
