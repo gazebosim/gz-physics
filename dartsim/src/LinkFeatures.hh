@@ -19,6 +19,7 @@
 #define GZ_PHYSICS_DARTSIM_SRC_LINKFEATURES_HH_
 
 #include <gz/physics/Gravity.hh>
+#include <gz/physics/KinematicLink.hh>
 #include <gz/physics/Link.hh>
 
 #include "Base.hh"
@@ -29,7 +30,8 @@ namespace dartsim {
 
 struct LinkFeatureList : FeatureList<
   AddLinkExternalForceTorque,
-  GravityEnabled
+  GravityEnabled,
+  KinematicLink
 > { };
 
 class LinkFeatures :
@@ -50,6 +52,12 @@ class LinkFeatures :
       const Identity &_id, bool _enabled) override;
 
   public: bool GetLinkGravityEnabled(const Identity &_id) const override;
+
+  // Documentation inherited.
+  public: void SetLinkKinematic(const Identity &_id, bool _kinematic) override;
+
+  // Documentation inherited.
+  public: bool GetLinkKinematic(const Identity &_id) const override;
 };
 
 }
