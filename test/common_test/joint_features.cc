@@ -3077,7 +3077,7 @@ TEST_F(FixedJointWeldFeatureTestTypes, FixedJointWeldFall)
     }
     // Verify that the error is smaller when child is welded to parent
     EXPECT_LT(errWeld, errNoWeld);
-  }  
+  }
 }
 
 struct JointFeatureScrewList : gz::physics::FeatureList<
@@ -3517,7 +3517,7 @@ TYPED_TEST(LoopKinematicChainTest, AnchoredLoopModel)
     {
       GTEST_SKIP();
     }
-  
+
     std::cout << "Testing plugin: " << name << std::endl;
     gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
 
@@ -3528,7 +3528,8 @@ TYPED_TEST(LoopKinematicChainTest, AnchoredLoopModel)
     double dt = 1e-3;
 
     sdf::Root root;
-    const sdf::Errors errors = root.Load(common_test::worlds::kAnchoredLoopWorld);
+    const sdf::Errors errors =
+      root.Load(common_test::worlds::kAnchoredLoopWorld);
     ASSERT_TRUE(errors.empty()) << errors.front();
 
     auto world = engine->ConstructWorld(*root.WorldByIndex(0));
@@ -3555,7 +3556,7 @@ TYPED_TEST(LoopKinematicChainTest, AnchoredLoopModel)
     {
       world->Step(output, state, input);
     }
-    
+
 
     // check revolute joint position and velocity
     // Should be at rest
@@ -3563,13 +3564,13 @@ TYPED_TEST(LoopKinematicChainTest, AnchoredLoopModel)
     EXPECT_NEAR(joint2_rev->GetVelocity(0), 0.0, 1e-2);
     EXPECT_NEAR(joint3_rev->GetVelocity(0), 0.0, 1e-2);
     EXPECT_NEAR(joint4_rev->GetVelocity(0), 0.0, 1e-2);
-  
+
     // Approximate expected configuration
     EXPECT_NEAR(joint1_rev->GetPosition(0), 0.61, 0.1);
     EXPECT_NEAR(joint2_rev->GetPosition(0), -1.25, 0.1);
     EXPECT_NEAR(joint3_rev->GetPosition(0), 0.82, 0.1);
     EXPECT_NEAR(joint4_rev->GetPosition(0), 0.19, 0.1);
-    
+
     // check for prismatic joint position and velocity
     // Should be at rest
     EXPECT_NEAR(joint1_prismatic->GetVelocity(0), 0.0, 1e-2);
@@ -3596,7 +3597,7 @@ TYPED_TEST(LoopKinematicChainTest, FreeLoopModel)
     {
       GTEST_SKIP();
     }
-  
+
     std::cout << "Testing plugin: " << name << std::endl;
     gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
 
@@ -3634,20 +3635,20 @@ TYPED_TEST(LoopKinematicChainTest, FreeLoopModel)
     {
       world->Step(output, state, input);
     }
-    
+
     // check if the link at rest
     auto link = model->GetLink("link_1");
     auto frameData = link->FrameDataRelativeToWorld();
     EXPECT_NEAR(frameData.linearVelocity.norm(), 0.0, 0.5);
     EXPECT_NEAR(frameData.angularVelocity.norm(), 0.0, 0.5);
-    
+
     EXPECT_NEAR(joint1->GetVelocity(0), 0.0, 0.1);
     EXPECT_NEAR(joint2->GetVelocity(0), 0.0, 0.1);
     EXPECT_NEAR(joint3->GetVelocity(0), 0.0, 0.1);
     EXPECT_NEAR(joint4->GetVelocity(0), 0.0, 0.1);
 
     double dAngle = GZ_PI/2.0 - 2.0*atan2(0.1, 0.8);
-  
+
     // Approximate expected configuration. The resting angle is set by the
     // contact between the bars, so the exact value varies between platforms
     // (it differs by ~0.03 rad on aarch64); the loop closure constraint that
@@ -3665,13 +3666,13 @@ TYPED_TEST(LoopKinematicChainTest, FreeLoopModel)
 }
 
 TYPED_TEST(LoopKinematicChainTest, FourBarLinkage)
-{ 
+{
   for (const std::string &name : this->pluginNames)
   {
     std::string worldName;
     if(this->PhysicsEngineName(name) == "bullet-featherstone")
     {
-      worldName = common_test::worlds::KMimicFourBarLinkageWorld;
+      worldName = common_test::worlds::kMimicFourBarLinkageWorld;
     }
     else if(this->PhysicsEngineName(name) == "dartsim")
     {
@@ -3725,7 +3726,7 @@ TYPED_TEST(LoopKinematicChainTest, FourBarLinkage)
       }
     }
     ASSERT_GT(totalTime, 0.0);
-    
+
     // averaging out the time period over number of oscillations
     double timePeriod = 2*totalTime;
     double frequency = 1.0/timePeriod;

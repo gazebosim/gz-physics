@@ -30,7 +30,8 @@ inline std::string CommonTestWorld(const std::string &_world)
 namespace common_test::worlds
 {
 const auto kAnchoredLoopWorld = CommonTestWorld("anchored_loop.sdf");
-const auto kClosedFourBarLinkageWorld = CommonTestWorld("closed_loop_four_bar_linkage.sdf");
+const auto kClosedFourBarLinkageWorld =
+  CommonTestWorld("closed_loop_four_bar_linkage.sdf");
 const auto kCollisionPairContactPointSdf =
   CommonTestWorld("collision_pair_contact_point.sdf");
 const auto kContactSdf = CommonTestWorld("contact.sdf");
@@ -53,7 +54,8 @@ const auto kMimicPendulumWorld = CommonTestWorld("mimic_pendulum_world.sdf");
 const auto kMimicPrismaticWorld = CommonTestWorld("mimic_prismatic_world.sdf");
 const auto kMimicUniversalWorld = CommonTestWorld("mimic_universal_world.sdf");
 const auto kMultipleCollisionsSdf = CommonTestWorld("multiple_collisions.sdf");
-const auto KMimicFourBarLinkageWorld = CommonTestWorld("mimic_four_bar_linkage.sdf");
+const auto kMimicFourBarLinkageWorld =
+  CommonTestWorld("mimic_four_bar_linkage.sdf");
 const auto kPendulumJointWrenchSdf =
   CommonTestWorld("pendulum_joint_wrench.sdf");
 const auto kPoseOffsetSdf = CommonTestWorld("pose_offset.sdf");
