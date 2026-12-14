@@ -22,6 +22,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <gz/physics/Entity.hh>
 #include <sdf/Types.hh>
@@ -116,7 +117,15 @@ std::size_t EntityManagementFeatures::GetModelCount(
     const Identity &_worldID) const
 {
   const auto *worldInfo = this->ReferenceInterface<WorldInfo>(_worldID);
-  return worldInfo->models.size();
+  // GetModelCount should only return the number of top-level models that are
+  // direct children of the world. So, we cannot simply return
+  // worldInfo->models.size(), because that returns the total count of all
+  // models (including recursively nested submodels).
+  if (worldInfo->models.size() == 0)
+  {
+    return 0u;
+  }
+  return worldInfo->models.indexInContainerToID.at(_worldID).size();
 }
 
 /////////////////////////////////////////////////
@@ -152,7 +161,7 @@ Identity EntityManagementFeatures::GetModel(const Identity &_worldID,
 const std::string &EntityManagementFeatures::GetModelName(
     const Identity &_modelID) const
 {
-  return this->ReferenceInterface<ModelInfo>(_modelID)->name;
+  return this->ReferenceInterface<ModelInfo>(_modelID)->localName;
 }
 
 /////////////////////////////////////////////////
@@ -172,6 +181,59 @@ Identity EntityManagementFeatures::GetWorldOfModel(
       this->ReferenceInterface<ModelInfo>(_modelID)->worldInfo;
   auto worldInfoSharedPtr = this->worlds.at(worldInfo->entityId);
   return GenerateIdentity(worldInfoSharedPtr->entityId, worldInfoSharedPtr);
+}
+
+/////////////////////////////////////////////////
+std::size_t EntityManagementFeatures::GetNestedModelCount(
+    const Identity &_modelID) const
+{
+  const auto *modelInfo = this->ReferenceInterface<ModelInfo>(_modelID);
+  const auto &indexMap = modelInfo->worldInfo->models.indexInContainerToID;
+  auto it = indexMap.find(_modelID);
+  if (it == indexMap.end())
+  {
+    return 0u;
+  }
+  return it->second.size();
+}
+
+/////////////////////////////////////////////////
+Identity EntityManagementFeatures::GetNestedModel(
+    const Identity &_modelID, const std::size_t _modelIndex) const
+{
+  const auto *modelInfo = this->ReferenceInterface<ModelInfo>(_modelID);
+  const auto &models = modelInfo->worldInfo->models;
+  auto it = models.indexInContainerToID.find(_modelID);
+  if (it == models.indexInContainerToID.end() ||
+      _modelIndex >= it->second.size())
+  {
+    return this->GenerateInvalidId();
+  }
+  const std::size_t id = it->second[_modelIndex];
+  if (!models.HasEntity(id))
+  {
+    return this->GenerateInvalidId();
+  }
+  return this->GenerateIdentity(id, models.at(id));
+}
+
+/////////////////////////////////////////////////
+Identity EntityManagementFeatures::GetNestedModel(
+    const Identity &_modelID, const std::string &_modelName) const
+{
+  const auto *modelInfo = this->ReferenceInterface<ModelInfo>(_modelID);
+  auto it = modelInfo->nestedModelNameToEntityId.find(_modelName);
+  if (it == modelInfo->nestedModelNameToEntityId.end())
+  {
+    return this->GenerateInvalidId();
+  }
+  const auto &models = modelInfo->worldInfo->models;
+  const std::size_t id = it->second;
+  if (!models.HasEntity(id))
+  {
+    return this->GenerateInvalidId();
+  }
+  return this->GenerateIdentity(id, models.at(id));
 }
 
 /////////////////////////////////////////////////
@@ -355,9 +417,6 @@ Identity EntityManagementFeatures::GetShape(
 Identity EntityManagementFeatures::GetShape(
   const Identity &_linkID, const std::string &_shapeName) const
 {
-  // TODO(azeey) Return an invalid ID here otherwise, gz-sim will incorrectly
-  // assume the ConstructSdfCollision feature is implemented (bug).
-  return this->GenerateInvalidId();
   const auto *linkInfo = this->ReferenceInterface<LinkInfo>(_linkID);
   auto bodyName = mjs_getName(linkInfo->body->element);
   if (!bodyName)
@@ -520,13 +579,14 @@ bool EntityManagementFeatures::RemoveModelByIndex(
     const Identity &_worldID, std::size_t _modelIndex)
 {
   const auto *worldInfo = this->ReferenceInterface<WorldInfo>(_worldID);
-  if (_modelIndex >= worldInfo->models.size())
+  auto it = worldInfo->models.indexInContainerToID.find(_worldID);
+  if (it == worldInfo->models.indexInContainerToID.end() ||
+      _modelIndex >= it->second.size())
   {
     return false;
   }
 
-  const std::size_t modelId =
-      worldInfo->models.indexInContainerToID.at(_worldID)[_modelIndex];
+  const std::size_t modelId = it->second[_modelIndex];
   return this->RemoveModelImpl(_worldID, modelId);
 }
 
@@ -540,18 +600,33 @@ bool EntityManagementFeatures::RemoveModelByName(
 
 /////////////////////////////////////////////////
 bool EntityManagementFeatures::RemoveNestedModelByIndex(
-    const Identity &/* _modelID */, std::size_t /* _nestedModelIndex */)
+    const Identity &_modelID, std::size_t _nestedModelIndex)
 {
-  // TODO(azeey) Implement RemoveNestedModelByIndex
-  return false;
+  const auto *modelInfo = this->ReferenceInterface<ModelInfo>(_modelID);
+  const auto *worldInfo = modelInfo->worldInfo;
+  auto it = worldInfo->models.indexInContainerToID.find(_modelID);
+  if (it == worldInfo->models.indexInContainerToID.end() ||
+      _nestedModelIndex >= it->second.size())
+  {
+    return false;
+  }
+
+  const std::size_t nestedModelId = it->second[_nestedModelIndex];
+  return this->RemoveModelImpl(worldInfo->entityId, nestedModelId);
 }
 
 /////////////////////////////////////////////////
 bool EntityManagementFeatures::RemoveNestedModelByName(
-    const Identity & /* _modelID */, const std::string & /* _modelName */)
+    const Identity &_modelID, const std::string &_modelName)
 {
-  // TODO(azeey) Implement RemoveNestedModelByName
-  return false;
+  const auto *modelInfo = this->ReferenceInterface<ModelInfo>(_modelID);
+  auto it = modelInfo->nestedModelNameToEntityId.find(_modelName);
+  if (it == modelInfo->nestedModelNameToEntityId.end())
+  {
+    return false;
+  }
+
+  return this->RemoveModelImpl(modelInfo->worldInfo->entityId, it->second);
 }
 
 /////////////////////////////////////////////////
@@ -568,7 +643,29 @@ bool EntityManagementFeatures::RemoveModelImpl(const std::size_t _worldID,
   const std::string scopedName =
       this->JoinNames(worldInfo->name, modelInfo->name);
 
-  // \todo(iche033) Remove nested models once supported.
+  // Recursively remove nested models first.
+  // Copy entity IDs to a vector to avoid iterator invalidation when nested
+  // models erase themselves from parentModelInfo->nestedModelNameToEntityId.
+  std::vector<std::size_t> nestedEntityIds;
+  nestedEntityIds.reserve(modelInfo->nestedModelNameToEntityId.size());
+  for (const auto &[nestedName, nestedEntityId] :
+       modelInfo->nestedModelNameToEntityId)
+  {
+    nestedEntityIds.push_back(nestedEntityId);
+  }
+
+  for (std::size_t nestedEntityId : nestedEntityIds)
+  {
+    this->RemoveModelImpl(_worldID, nestedEntityId);
+  }
+  modelInfo->nestedModelNameToEntityId.clear();
+
+  // If this is a nested model, remove it from its parent model's nested map
+  if (modelInfo->parentModelInfo)
+  {
+    modelInfo->parentModelInfo->nestedModelNameToEntityId.erase(
+        modelInfo->localName);
+  }
 
   for (const auto &[linkId, linkInfo] : modelInfo->links.idToObject)
   {
@@ -577,6 +674,11 @@ bool EntityManagementFeatures::RemoveModelImpl(const std::size_t _worldID,
       this->frames.erase(shapeId);
     }
     this->frames.erase(linkId);
+  }
+
+  for (const auto &[jointId, jointInfo] : modelInfo->joints.idToObject)
+  {
+    this->frames.erase(jointId);
   }
 
   this->frames.erase(_modelID);

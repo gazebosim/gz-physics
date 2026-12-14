@@ -15,6 +15,7 @@
  *
 */
 
+#include <cmath>
 #include <cstddef>
 #include <iostream>
 #include <string>
@@ -146,6 +147,13 @@ TYPED_TEST(JointFeaturesTest, JointSetCommand)
 
     // Expect negative joint velocity after 1 step without joint command
     world->Step(output, state, input);
+    if (this->PhysicsEngineName(name) == "mujoco")
+    {
+      // An extra step is necessary for MuJoCo to stabilize the initial
+      // contact constraints between the base link and the ground plane
+      // before gravity correctly accelerates the pendulum.
+      world->Step(output, state, input);
+    }
     EXPECT_LT(joint->GetVelocity(0), 0.0);
 
     auto base_link = model->GetLink("base");
@@ -176,7 +184,15 @@ TYPED_TEST(JointFeaturesTest, JointSetCommand)
       // Call SetVelocityCommand before each step
       joint->SetVelocityCommand(0, 1);
       world->Step(output, state, input);
-      EXPECT_NEAR(1.0, joint->GetVelocity(0), 1e-2);
+      if (this->PhysicsEngineName(name) == "mujoco" && i < 1)
+      {
+        // MuJoCo needs some time to reach the commanded velocity
+        EXPECT_NEAR(1.0, joint->GetVelocity(0), 1e-1);
+      }
+      else
+      {
+        EXPECT_NEAR(1.0, joint->GetVelocity(0), 1e-2);
+      }
     }
 
     for (std::size_t i = 0; i < numSteps; ++i)
@@ -193,6 +209,23 @@ TYPED_TEST(JointFeaturesTest, JointSetCommand)
     {
       world->Step(output, state, input);
       EXPECT_LT(0.0, std::fabs(joint->GetVelocity(0)));
+    }
+
+    if (this->PhysicsEngineName(name) == "mujoco")
+    {
+      // Due to the way SetVelocityCommand is implemented in MuJoCo, a step
+      // command such as the one given above (0 -> 1) causes a large force to
+      // be applied on the joint by the internal velocity servo. Unlike the
+      // velocity constraint based method used in DART and bullet-featherstone,
+      // this does not take into account the dynamics of the lower link
+      // connected to a passive revolute joint. The large force causes a large
+      // angular velocity on the lower link which acts like a whipping action
+      // that moves the entire pendulum. Therefore, we have to wait for a few
+      // iterations for the base link to settle back to the ground.
+      for (std::size_t i = 0; i < 1000; ++i)
+      {
+        world->Step(output, state, input);
+      }
     }
 
     // Check that invalid velocity commands don't cause collisions to fail
@@ -1425,20 +1458,170 @@ TYPED_TEST(JointFeaturesDetachTest, JointDetach)
   }
 }
 
-struct JointFeatureAttachDetachList : gz::physics::FeatureList<
-    gz::physics::AttachFixedJointFeature,
-    gz::physics::DetachJointFeature,
+struct JointFeatureDofList : gz::physics::FeatureList<
     gz::physics::ForwardStep,
     gz::physics::GetBasicJointProperties,
     gz::physics::GetBasicJointState,
     gz::physics::GetEngineInfo,
     gz::physics::GetJointFromModel,
+    gz::physics::GetModelFromWorld,
+    gz::physics::SetBasicJointState,
+    gz::physics::sdf::ConstructSdfModel,
+    gz::physics::sdf::ConstructSdfWorld
+> { };
+
+template <class T>
+class JointFeaturesDofTest :
+  public JointFeaturesTest<T>{};
+using JointFeaturesDofTestTypes =
+  ::testing::Types<JointFeatureDofList>;
+TYPED_TEST_SUITE(JointFeaturesDofTest,
+                 JointFeaturesDofTestTypes);
+
+/////////////////////////////////////////////////
+TYPED_TEST(JointFeaturesDofTest, InvalidDof)
+{
+  // Joints without degrees of freedom, whether they fix a model to the world
+  // or a link to another link, have no joint position or velocity, and a dof
+  // index past the end of a joint has no state and is ignored when set.
+  const std::string modelStr = R"(
+    <sdf version="1.6">
+      <model name="joint_dofs">
+        <pose>0 0 3 0 0 0</pose>
+        <link name="base">
+          <collision name="collision">
+            <geometry>
+              <sphere>
+                <radius>0.1</radius>
+              </sphere>
+            </geometry>
+          </collision>
+        </link>
+        <link name="fixed_link">
+          <pose>0.5 0 0 0 0 0</pose>
+          <collision name="collision">
+            <geometry>
+              <sphere>
+                <radius>0.1</radius>
+              </sphere>
+            </geometry>
+          </collision>
+        </link>
+        <link name="arm">
+          <pose>0 0.5 0 0 0 0</pose>
+          <inertial>
+            <mass>1.0</mass>
+            <inertia>
+              <ixx>0.01</ixx>
+              <iyy>0.01</iyy>
+              <izz>0.01</izz>
+            </inertia>
+          </inertial>
+          <collision name="collision">
+            <geometry>
+              <sphere>
+                <radius>0.1</radius>
+              </sphere>
+            </geometry>
+          </collision>
+        </link>
+        <joint name="world_fixed" type="fixed">
+          <parent>world</parent>
+          <child>base</child>
+        </joint>
+        <joint name="internal_fixed" type="fixed">
+          <parent>base</parent>
+          <child>fixed_link</child>
+        </joint>
+        <joint name="revolute" type="revolute">
+          <parent>base</parent>
+          <child>arm</child>
+          <axis>
+            <xyz>0 0 1</xyz>
+          </axis>
+        </joint>
+      </model>
+    </sdf>)";
+
+  for (const std::string &name : this->pluginNames)
+  {
+    // The bullet plugin ignores the dof index
+    CHECK_UNSUPPORTED_ENGINE(name, "bullet")
+    std::cout << "Testing plugin: " << name << std::endl;
+    gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
+
+    auto engine =
+        gz::physics::RequestEngine3d<JointFeatureDofList>::From(plugin);
+    ASSERT_NE(nullptr, engine);
+
+    sdf::Root root;
+    sdf::Errors errors = root.Load(common_test::worlds::kEmptySdf);
+    ASSERT_TRUE(errors.empty()) << errors.front();
+    auto world = engine->ConstructWorld(*root.WorldByIndex(0));
+    ASSERT_NE(nullptr, world);
+
+    errors = root.LoadSdfString(modelStr);
+    ASSERT_TRUE(errors.empty()) << errors.front();
+    ASSERT_NE(nullptr, root.Model());
+    ASSERT_NE(nullptr, world->ConstructModel(*root.Model()));
+
+    auto model = world->GetModel("joint_dofs");
+    ASSERT_NE(nullptr, model);
+    auto worldFixed = model->GetJoint("world_fixed");
+    ASSERT_NE(nullptr, worldFixed);
+    auto internalFixed = model->GetJoint("internal_fixed");
+    ASSERT_NE(nullptr, internalFixed);
+    auto revolute = model->GetJoint("revolute");
+    ASSERT_NE(nullptr, revolute);
+
+    // Joints without dofs
+    for (const auto &joint : {worldFixed, internalFixed})
+    {
+      EXPECT_EQ(0u, joint->GetDegreesOfFreedom());
+      for (std::size_t dof = 0; dof < 7; ++dof)
+      {
+        EXPECT_TRUE(std::isnan(joint->GetPosition(dof))) << "dof " << dof;
+        EXPECT_TRUE(std::isnan(joint->GetVelocity(dof))) << "dof " << dof;
+      }
+    }
+
+    // Dof past the end of a joint with one dof
+    EXPECT_EQ(1u, revolute->GetDegreesOfFreedom());
+    EXPECT_DOUBLE_EQ(0.0, revolute->GetPosition(0));
+    EXPECT_DOUBLE_EQ(0.0, revolute->GetVelocity(0));
+    for (std::size_t dof = 1; dof < 7; ++dof)
+    {
+      EXPECT_TRUE(std::isnan(revolute->GetPosition(dof))) << "dof " << dof;
+      EXPECT_TRUE(std::isnan(revolute->GetVelocity(dof))) << "dof " << dof;
+    }
+
+    // Setting a dof past the end is ignored. The joint axis goes through the
+    // center of mass of the arm, so the arm does not move on its own.
+    revolute->SetPosition(1, 0.5);
+    revolute->SetVelocity(1, 0.5);
+    revolute->SetForce(1, 1.0);
+    gz::physics::ForwardStep::Output output;
+    gz::physics::ForwardStep::State state;
+    gz::physics::ForwardStep::Input input;
+    world->Step(output, state, input);
+    EXPECT_NEAR(0.0, revolute->GetPosition(0), 1e-6);
+    EXPECT_NEAR(0.0, revolute->GetVelocity(0), 1e-6);
+
+    // while the dof of the joint can be set
+    revolute->SetPosition(0, 0.5);
+    EXPECT_NEAR(0.5, revolute->GetPosition(0), 1e-6);
+  }
+}
+
+struct JointFeatureAttachDetachList : gz::physics::FeatureList<
+    gz::physics::AttachFixedJointFeature,
+    gz::physics::DetachJointFeature,
+    gz::physics::ForwardStep,
+    gz::physics::GetEngineInfo,
     gz::physics::GetLinkFromModel,
     gz::physics::GetModelFromWorld,
     gz::physics::LinkFrameSemantics,
-    gz::physics::SetBasicJointState,
     gz::physics::SetJointTransformFromParentFeature,
-    gz::physics::SetJointVelocityCommandFeature,
     gz::physics::sdf::ConstructSdfModel,
     gz::physics::sdf::ConstructSdfWorld
 > { };
@@ -1578,6 +1761,197 @@ TYPED_TEST(JointFeaturesAttachDetachTest, JointAttachDetach)
     }
     frameDataModel2Body = model2Body->FrameDataRelativeToWorld();
     EXPECT_NEAR(0.0, frameDataModel2Body.linearVelocity.z(), 1e-3);
+  }
+}
+
+using JointFeatureAttachDetachContactList = gz::physics::FeatureList<
+    gz::physics::AttachFixedJointFeature,
+    gz::physics::DetachJointFeature,
+    gz::physics::FindFreeGroupFeature,
+    gz::physics::ForwardStep,
+    gz::physics::GetContactsFromLastStepFeature,
+    gz::physics::GetEngineInfo,
+    gz::physics::GetJointFromModel,
+    gz::physics::GetLinkFromModel,
+    gz::physics::GetModelFromWorld,
+    gz::physics::LinkFrameSemantics,
+    gz::physics::SetBasicJointState,
+    gz::physics::SetFreeGroupWorldPose,
+    gz::physics::SetJointTransformFromParentFeature,
+    gz::physics::sdf::ConstructSdfWorld
+>;
+
+template <class T>
+class JointFeaturesAttachDetachContactTest :
+  public JointFeaturesTest<T>{};
+using JointFeaturesAttachDetachContactTestTypes =
+  ::testing::Types<JointFeatureAttachDetachContactList>;
+TYPED_TEST_SUITE(JointFeaturesAttachDetachContactTest,
+                 JointFeaturesAttachDetachContactTestTypes);
+
+/////////////////////////////////////////////////
+// Verify contact generation and exclusion behavior during attach and detach operations.
+TYPED_TEST(JointFeaturesAttachDetachContactTest, JointAttachDetachContact)
+{
+  for (const std::string &name : this->pluginNames)
+  {
+    CHECK_UNSUPPORTED_ENGINE(name, "bullet-featherstone")
+
+    std::cout << "Testing plugin: " << name << std::endl;
+    gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
+
+    auto engine =
+        gz::physics::RequestEngine3d<JointFeatureAttachDetachContactList>::From(
+            plugin);
+    ASSERT_NE(nullptr, engine);
+
+    sdf::Root root;
+    const sdf::Errors errors = root.Load(common_test::worlds::kDetachableJointContactSdf);
+    ASSERT_TRUE(errors.empty()) << errors.front();
+
+    auto world = engine->ConstructWorld(*root.WorldByIndex(0));
+    ASSERT_NE(nullptr, world);
+
+    auto model1 = world->GetModel("M1");
+    auto model2 = world->GetModel("M2");
+    ASSERT_NE(nullptr, model1);
+    ASSERT_NE(nullptr, model2);
+
+    auto link1Base = model1->GetLink("link1_base");
+    auto link2Base = model2->GetLink("link2_base");
+    auto link2Moving = model2->GetLink("link2_moving");
+    ASSERT_NE(nullptr, link1Base);
+    ASSERT_NE(nullptr, link2Base);
+    ASSERT_NE(nullptr, link2Moving);
+
+    auto j2Prism = model2->GetJoint("j2_prism");
+    ASSERT_NE(nullptr, j2Prism);
+
+    gz::physics::ForwardStep::Output output;
+    gz::physics::ForwardStep::State state;
+    gz::physics::ForwardStep::Input input;
+
+    // 1. Initial step without attached joint: link1_base and link2_base
+    // touch/overlap, generating contacts
+    world->Step(output, state, input);
+    auto initialContacts = world->GetContactsFromLastStep();
+    EXPECT_GT(initialContacts.size(), 0u);
+
+    // 2. Attach fixed joint between link1_base and link2_base
+    auto fixedJoint = link2Base->AttachFixedJoint(link1Base);
+    ASSERT_NE(nullptr, fixedJoint);
+
+    // Set the transform from the parent (link1Base) to the joint (which is at link2Base origin)
+    // link1_base is at (0, 0, 0.5) and link2_base is at (0.8, 0, 0.5) in world frame.
+    Eigen::Isometry3d parentToJoint = Eigen::Isometry3d::Identity();
+    parentToJoint.translation() = Eigen::Vector3d(0.8, 0.0, 0.0);
+    fixedJoint->SetTransformFromParent(parentToJoint);
+
+    world->Step(output, state, input);
+    auto weldedContacts = world->GetContactsFromLastStep();
+    // Motionless welded bodies produce ZERO contacts between each other
+    EXPECT_EQ(0u, weldedContacts.size());
+
+    // 3. Move prismatic moving link from M2 (link2_moving) down to collide with
+    // revolute link from M1 (link1_moving)
+    j2Prism->SetPosition(0, -0.7);
+
+    world->Step(output, state, input);
+    auto movingContacts = world->GetContactsFromLastStep();
+    // Moving links with DOFs DO generate contact points when touching
+    // cross-model links
+    EXPECT_GT(movingContacts.size(), 0u);
+
+    // Reset link2_moving position
+    j2Prism->SetPosition(0, 0.0);
+    world->Step(output, state, input);
+
+    // 4. Detach fixed joint
+    fixedJoint->Detach();
+
+    world->Step(output, state, input);
+    auto detachedContacts = world->GetContactsFromLastStep();
+    // Contact points are generated again between the previously welded bodies
+    EXPECT_GT(detachedContacts.size(), 0u);
+  }
+}
+
+/////////////////////////////////////////////////
+// Verify contact generation and exclusion when SetWorldPose is called on a
+// free group immediately after AttachFixedJoint, before world->Step().
+TYPED_TEST(JointFeaturesAttachDetachContactTest, JointAttachFixedGroupMoveContact)
+{
+  for (const std::string &name : this->pluginNames)
+  {
+    CHECK_UNSUPPORTED_ENGINE(name, "bullet-featherstone")
+
+    std::cout << "Testing plugin: " << name << std::endl;
+    gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
+
+    auto engine =
+        gz::physics::RequestEngine3d<JointFeatureAttachDetachContactList>::From(
+            plugin);
+    ASSERT_NE(nullptr, engine);
+
+    sdf::Root root;
+    const sdf::Errors errors =
+        root.Load(common_test::worlds::kDetachableJointContactSdf);
+    ASSERT_TRUE(errors.empty()) << errors.front();
+
+    auto world = engine->ConstructWorld(*root.WorldByIndex(0));
+    ASSERT_NE(nullptr, world);
+
+    auto model1 = world->GetModel("M1");
+    auto model2 = world->GetModel("M2");
+    ASSERT_NE(nullptr, model1);
+    ASSERT_NE(nullptr, model2);
+
+    auto link1Base = model1->GetLink("link1_base");
+    auto link2Base = model2->GetLink("link2_base");
+    auto link2Moving = model2->GetLink("link2_moving");
+    ASSERT_NE(nullptr, link1Base);
+    ASSERT_NE(nullptr, link2Base);
+    ASSERT_NE(nullptr, link2Moving);
+
+    auto j2Prism = model2->GetJoint("j2_prism");
+    ASSERT_NE(nullptr, j2Prism);
+
+    gz::physics::ForwardStep::Output output;
+    gz::physics::ForwardStep::State state;
+    gz::physics::ForwardStep::Input input;
+
+    // 1. Initial step without attached joint: link1_base and link2_base touch
+    world->Step(output, state, input);
+    auto initialContacts = world->GetContactsFromLastStep();
+    EXPECT_GT(initialContacts.size(), 0u);
+
+    // 2. Attach fixed joint between link1_base and link2_base
+    auto fixedJoint = link2Base->AttachFixedJoint(link1Base);
+    ASSERT_NE(nullptr, fixedJoint);
+
+    Eigen::Isometry3d parentToJoint = Eigen::Isometry3d::Identity();
+    parentToJoint.translation() = Eigen::Vector3d(0.8, 0.0, 0.0);
+    fixedJoint->SetTransformFromParent(parentToJoint);
+
+    // 3. Move model1 immediately using free group BEFORE world->Step()
+    auto freeGroupM1 = model1->FindFreeGroup();
+    ASSERT_NE(nullptr, freeGroupM1);
+    gz::math::Pose3d movePose(0.1, 0, 0.5, 0, 0, 0);
+    freeGroupM1->SetWorldPose(gz::math::eigen3::convert(movePose));
+
+    // Step world and verify contact behavior
+    world->Step(output, state, input);
+    auto weldedContacts = world->GetContactsFromLastStep();
+    // Attached links must not generate contacts with each other
+    EXPECT_EQ(0u, weldedContacts.size());
+
+    // 4. Move prismatic moving link to collide with cross-model link
+    j2Prism->SetPosition(0, -0.7);
+
+    world->Step(output, state, input);
+    auto movingContacts = world->GetContactsFromLastStep();
+    // Contacts ARE generated when non-welded links touch
+    EXPECT_GT(movingContacts.size(), 0u);
   }
 }
 
@@ -2447,7 +2821,6 @@ using FixedJointFreeGroupFeatureList = gz::physics::FeatureList<
     gz::physics::LinkFrameSemantics,
     gz::physics::SetBasicJointState,
     gz::physics::SetJointTransformFromParentFeature,
-    gz::physics::SetJointVelocityCommandFeature,
     gz::physics::sdf::ConstructSdfModel,
     gz::physics::sdf::ConstructSdfWorld
 >;
@@ -2535,6 +2908,14 @@ TEST_F(FixedJointFreeGroupFeatureTestTypes, FixedJointFreeGroupMove)
     // Move parent model using free group
     freeGroupM1->SetWorldPose(gz::math::eigen3::convert(newModel1Pose));
 
+    // Verify immediate pose update for attached links before world->Step()
+    frameDataModel1Body = model1Body->FrameDataRelativeToWorld();
+    frameDataModel2Body = model2Body->FrameDataRelativeToWorld();
+    EXPECT_EQ(newModel1Pose,
+              gz::math::eigen3::convert(frameDataModel1Body.pose));
+    EXPECT_EQ(newModel2Pose,
+              gz::math::eigen3::convert(frameDataModel2Body.pose));
+
     for (std::size_t i = 0; i < numSteps; ++i)
     {
       world->Step(output, state, input);
@@ -2566,7 +2947,6 @@ using FixedJointWeldFeatureList = gz::physics::FeatureList<
     gz::physics::SetBasicJointState,
     gz::physics::SetFixedJointWeldChildToParentFeature,
     gz::physics::SetJointTransformFromParentFeature,
-    gz::physics::SetJointVelocityCommandFeature,
     gz::physics::sdf::ConstructSdfModel,
     gz::physics::sdf::ConstructSdfWorld
 >;
