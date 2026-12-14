@@ -1,6 +1,8 @@
 gz_get_sources(tests)
 
 if (NOT DART_FOUND OR NOT DART_utils-urdf_FOUND)
+  message(WARNING "The DART utils-urdf component was not found, "
+                  "skipping the DoublePendulum test.")
   list(REMOVE_ITEM tests DoublePendulum.cc)
 endif()
 

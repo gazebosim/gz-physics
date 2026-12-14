@@ -78,18 +78,13 @@ gz_find_package(sdformat
 
 #--------------------------------------
 # Find dartsim for the dartsim plugin wrapper
-set(_dart_components 
-      collision-bullet 
-      collision-ode 
-      utils)
-
-if(BUILD_TESTING)
-  list(APPEND _dart_components utils-urdf)
-endif()
-
 gz_find_package(DART
   COMPONENTS
-    ${_dart_components}
+    collision-bullet
+    collision-ode
+    utils
+  OPTIONAL_COMPONENTS
+    utils-urdf
   CONFIG
   VERSION 6.10
   REQUIRED_BY dartsim
