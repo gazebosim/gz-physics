@@ -1177,13 +1177,14 @@ Identity SDFFeatures::ConstructSdfJoint(
       auto solver = dynamic_cast<dart::constraint::BoxedLcpConstraintSolver *>(
         world->getConstraintSolver());
 
-      if (solver->getBoxedLcpSolver()->getType() != "PgsBoxedLcpSolver")
+      if (solver && solver->getBoxedLcpSolver() &&
+          solver->getBoxedLcpSolver()->getType() != "PgsBoxedLcpSolver")
       {
         gzwarn << "Closed kinematic chain detected between [" << parentName
-                << "] and [" << _child->getName() << "]. However, loaded solver"
-                << "is [" << solver->getBoxedLcpSolver()->getType() << "]"
-                << " and the world might crash. PgsBoxedLcpSolver is preferred"
-                << "\n";
+                << "] and [" << _child->getName() << "]. However, the loaded "
+                << "solver is [" << solver->getBoxedLcpSolver()->getType()
+                << "] and the world might crash. PgsBoxedLcpSolver is "
+                << "preferred.\n";
       }
     }
   }

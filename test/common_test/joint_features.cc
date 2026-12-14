@@ -3268,11 +3268,19 @@ TYPED_TEST(LoopKinematicChainTest, FreeLoopModel)
 
     double dAngle = GZ_PI/2.0 - 2.0*atan2(0.1, 0.8);
   
-    // Approximate expected configuration
-    EXPECT_NEAR(joint1->GetPosition(0), dAngle, 1e-2);
-    EXPECT_NEAR(joint2->GetPosition(0), -dAngle, 1e-2);
-    EXPECT_NEAR(joint3->GetPosition(0), dAngle, 1e-2);
-    EXPECT_NEAR(joint4->GetPosition(0), -dAngle, 1e-2);
+    // Approximate expected configuration. The resting angle is set by the
+    // contact between the bars, so the exact value varies between platforms
+    // (it differs by ~0.03 rad on aarch64); the loop closure constraint that
+    // this test is actually checking is captured by the four joints being
+    // equal in magnitude and alternating in sign.
+    EXPECT_NEAR(joint1->GetPosition(0), dAngle, 0.05);
+    EXPECT_NEAR(joint2->GetPosition(0), -dAngle, 0.05);
+    EXPECT_NEAR(joint3->GetPosition(0), dAngle, 0.05);
+    EXPECT_NEAR(joint4->GetPosition(0), -dAngle, 0.05);
+
+    EXPECT_NEAR(joint1->GetPosition(0), -joint2->GetPosition(0), 1e-3);
+    EXPECT_NEAR(joint1->GetPosition(0), joint3->GetPosition(0), 1e-3);
+    EXPECT_NEAR(joint1->GetPosition(0), -joint4->GetPosition(0), 1e-3);
   }
 }
 
