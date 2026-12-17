@@ -1088,11 +1088,7 @@ Identity JointFeatures::AttachFixedJoint(
 
   eqSpec->active = 1;
 
-  // mj_recompile keeps mjData::eq_active (MuJoCo >= 3.14), so a reused weld
-  // must be activated in mjData as well, also when its bodies changed and a
-  // recompile is pending. A new weld has no compiled id yet; the recompile
-  // takes its `active` from the spec.
-  if (worldInfo->mjModelObj && worldInfo->mjDataObj)
+  if (!requireRecompile && worldInfo->mjModelObj && worldInfo->mjDataObj)
   {
     int eqId = mjs_getId(eqSpec->element);
     if (eqId >= 0 && eqId < worldInfo->mjModelObj->neq)

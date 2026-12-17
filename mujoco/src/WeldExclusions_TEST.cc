@@ -426,8 +426,9 @@ TEST_F(WeldExclusionsTest, DynamicWeldWorldBody)
 /////////////////////////////////////////////////
 // Re-attaching a detached fixed joint (same child and name) to a different
 // parent reuses its weld with new bodies, which needs a recompile. Since
-// MuJoCo 3.14, mj_recompile keeps mjData::eq_active, so the weld must be
-// re-activated in mjData too, not only in the spec.
+// MuJoCo 3.14, mj_recompile keeps mjData::eq_active, so RecompileSpec must
+// sync eq_active from eq_active0 without activating the stale body pair before
+// recompilation.
 TEST_F(WeldExclusionsTest, ReattachToOtherBody)
 {
   const std::string sdfString = R"(
@@ -465,6 +466,19 @@ TEST_F(WeldExclusionsTest, ReattachToOtherBody)
   // Same child and joint name, different parent: the detached weld is reused.
   auto rejoint = linkA->AttachFixedJoint(linkC);
   ASSERT_NE(nullptr, rejoint);
+
+  // Before the recompile runs, dynamicWeldClusterMap should exclude the new
+  // (A, C) pair and must not falsely re-exclude the old (A, B) pair.
+  {
+    const int wA = this->GetWeldId(worldInfo, "MA::lA");
+    const int wB = this->GetWeldId(worldInfo, "MB::lB");
+    const int wC = this->GetWeldId(worldInfo, "MC::lC");
+    EXPECT_NE(-1, worldInfo->dynamicWeldClusterMap[wA]);
+    EXPECT_EQ(worldInfo->dynamicWeldClusterMap[wA],
+              worldInfo->dynamicWeldClusterMap[wC]);
+    EXPECT_EQ(-1, worldInfo->dynamicWeldClusterMap[wB]);
+  }
+
   world->Step(output, state, input);
 
   const mjModel *m = worldInfo->mjModelObj;
