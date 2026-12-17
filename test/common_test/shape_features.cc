@@ -238,6 +238,52 @@ TYPED_TEST(ShapeFeaturesTest, SecondarySlipCompliance)
   }
 }
 
+using ShapeIndexFeaturesList = gz::physics::FeatureList<
+  gz::physics::GetEngineInfo,
+  gz::physics::GetWorldFromEngine,
+  gz::physics::GetModelFromWorld,
+  gz::physics::GetLinkFromModel,
+  gz::physics::GetShapeFromLink,
+  gz::physics::sdf::ConstructSdfModel,
+  gz::physics::sdf::ConstructSdfWorld,
+  gz::physics::sdf::ConstructSdfLink
+>;
+
+using ShapeIndexFeaturesTest = ShapeFeaturesTest<ShapeIndexFeaturesList>;
+
+TEST_F(ShapeIndexFeaturesTest, GetShapeByIndex)
+{
+  for (const std::string &name : this->pluginNames)
+  {
+    std::cout << "Testing plugin: " << name << std::endl;
+    gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
+
+    auto engine =
+      gz::physics::RequestEngine3d<ShapeIndexFeaturesList>::From(plugin);
+    ASSERT_NE(nullptr, engine);
+
+    sdf::Root root;
+    const sdf::Errors errors = root.Load(
+      common_test::worlds::kSlipComplianceSdf);
+    ASSERT_TRUE(errors.empty()) << errors.front();
+
+    auto world = engine->ConstructWorld(*root.WorldByIndex(0));
+    auto model = world->GetModel("box");
+    ASSERT_NE(nullptr, model);
+    auto link = model->GetLink("box_link");
+    ASSERT_NE(nullptr, link);
+
+    ASSERT_EQ(1u, link->GetShapeCount());
+    auto shape = link->GetShape(0);
+    ASSERT_NE(nullptr, shape);
+    EXPECT_EQ("box_collision", shape->GetName());
+
+    // Indexes at or above GetShapeCount() return null
+    EXPECT_EQ(nullptr, link->GetShape(1));
+    EXPECT_EQ(nullptr, link->GetShape(100));
+  }
+}
+
 int main(int argc, char *argv[])
 {
   ::testing::InitGoogleTest(&argc, argv);
