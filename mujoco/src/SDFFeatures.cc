@@ -432,38 +432,41 @@ struct ModelKinematicStructure
     muMesh->scale[0] = _meshSdf->Scale().X();
     muMesh->scale[1] = _meshSdf->Scale().Y();
     muMesh->scale[2] = _meshSdf->Scale().Z();
-    double *verts{nullptr};
-    int *indices{nullptr};
+    std::vector<float> verts;
+    verts.reserve(3 * mesh->VertexCount());
+    std::vector<int> faces;
+    faces.reserve(mesh->IndexCount());
 
-    mesh->FillArrays(&verts, &indices);
-    auto nverts = mesh->VertexCount();
-
-    if (nverts > 0 && nullptr == verts)
+    unsigned int vertexOffset = 0;
+    for (unsigned int s = 0; s < mesh->SubMeshCount(); ++s)
     {
-      gzerr << "Mesh [" << _meshSdf->Uri() << "] has " << nverts
-            << " vertices but FillArrays returned null vertices pointer."
-            << std::endl;
-      delete[] indices;
-      return nullptr;
+      auto subMesh = mesh->SubMeshByIndex(s).lock();
+      if (!subMesh)
+        continue;
+
+      const unsigned int subVertCount = subMesh->VertexCount();
+      const unsigned int subIndexCount = subMesh->IndexCount();
+      const gz::math::Vector3d *subVerts = subMesh->VertexPtr();
+      const unsigned int *subIndices = subMesh->IndexPtr();
+
+      for (unsigned int i = 0; i < subVertCount; ++i)
+      {
+        verts.push_back(static_cast<float>(subVerts[i].X()));
+        verts.push_back(static_cast<float>(subVerts[i].Y()));
+        verts.push_back(static_cast<float>(subVerts[i].Z()));
+      }
+
+      for (unsigned int i = 0; i < subIndexCount; ++i)
+      {
+        faces.push_back(static_cast<int>(subIndices[i] + vertexOffset));
+      }
+
+      vertexOffset += subVertCount;
     }
 
-    if (mesh->IndexCount() > 0 && nullptr == indices)
-    {
-      gzerr << "Mesh [" << _meshSdf->Uri() << "] has " << mesh->IndexCount()
-            << " indices but FillArrays returned null indices pointer."
-            << std::endl;
-      delete[] verts;
-      return nullptr;
-    }
+    *muMesh->uservert = std::move(verts);
+    *muMesh->userface = std::move(faces);
 
-    muMesh->uservert->assign(3 * nverts, 0.0);
-    std::transform(verts, verts + 3 * nverts, muMesh->uservert->begin(),
-        [](double val) {return static_cast<float>(val);});
-
-    mjs_setInt(muMesh->userface, indices, mesh->IndexCount());
-
-    delete[] verts;
-    delete[] indices;
     return geom;
   }
 

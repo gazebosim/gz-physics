@@ -150,11 +150,14 @@ void setJointPositionImpl(JointInfo *jointInfo, std::size_t _dof, double _value)
 void updateScrewJointFollower(
     JointInfo *_jointInfo, double _value, double *_mjDataArray, int _baseIndex)
 {
-  if (!_jointInfo->screwEqIndex.has_value())
+  if (!_jointInfo->screwConstraintSpec)
     return;
 
   auto *m = _jointInfo->worldInfo->mjModelObj;
-  const int eqId = *_jointInfo->screwEqIndex;
+  const int eqId = mjs_getId(_jointInfo->screwConstraintSpec->element);
+  if (eqId < 0 || eqId >= m->neq)
+    return;
+
   const double multiplier = m->eq_data[eqId * mjNEQDATA + 1];
 
   // Since the primary rotational hinge and secondary translational slide
@@ -172,7 +175,11 @@ void updateMimicJointFollowers(JointInfo *_jointInfo, std::size_t _dof,
   auto *m = _jointInfo->worldInfo->mjModelObj;
   for (auto &constraint : _jointInfo->mimicConstraints)
   {
-    if (constraint.eqId < 0 || constraint.eqId >= m->neq)
+    if (!constraint.spec)
+      continue;
+
+    const int eqId = mjs_getId(constraint.spec->element);
+    if (eqId < 0 || eqId >= m->neq)
       continue;
 
     // Only update if this constraint targets the DOF/axis currently being set
@@ -190,10 +197,10 @@ void updateMimicJointFollowers(JointInfo *_jointInfo, std::size_t _dof,
         ? followerInfo->nq_index + constraint.followerDof
         : followerInfo->nv_index + constraint.followerDof;
 
-    const double multiplier = m->eq_data[constraint.eqId * mjNEQDATA + 1];
+    const double multiplier = m->eq_data[eqId * mjNEQDATA + 1];
     if (_isQpos)
     {
-      const double offsetTerm = m->eq_data[constraint.eqId * mjNEQDATA + 0];
+      const double offsetTerm = m->eq_data[eqId * mjNEQDATA + 0];
       _mjDataArray[followerAddr] = multiplier * _value + offsetTerm;
     }
     else
@@ -660,7 +667,7 @@ std::size_t JointFeatures::GetJointDegreesOfFreedom(const Identity &_id) const
   }
 
   std::size_t dofs = m->body_dofnum[bodyId];
-  if (jointInfo->screwEqIndex.has_value())
+  if (jointInfo->screwConstraintSpec != nullptr)
   {
     dofs -= 1;
   }
@@ -829,7 +836,6 @@ bool JointFeatures::SetJointMimicConstraint(
 
   MimicConstraintInfo constraint;
   constraint.spec = eqSpec;
-  constraint.eqId = -1;
   constraint.leaderDof = _leaderAxisDof;
   constraint.followerJointInfo = followerJointShared;
   constraint.followerDof = _dof;
@@ -878,10 +884,9 @@ void JointFeatures::SetJointTransformFromParent(const Identity &_id,
     auto m = jointInfo->worldInfo->mjModelObj;
     if (m)
     {
-      int eqId = jointInfo->weldEqIndex.value_or(mjs_getId(weldSpec->element));
+      int eqId = mjs_getId(weldSpec->element);
       if (eqId >= 0 && eqId < m->neq)
       {
-        jointInfo->weldEqIndex = eqId;
         double *eqData = m->eq_data + eqId * mjNEQDATA;
         std::copy(weldSpec->data, weldSpec->data + mjNEQDATA, eqData);
       }
@@ -929,11 +934,7 @@ void JointFeatures::DetachJoint(const Identity &_jointId)
   if (jointInfo->weldConstraintSpec)
   {
     jointInfo->weldConstraintSpec->active = 0;
-    // mj_recompile keeps mjData::eq_active (MuJoCo >= 3.14), so a compiled
-    // weld must also be deactivated in mjData, even if weldEqIndex has not
-    // been resolved yet.
-    const int eqId = jointInfo->weldEqIndex.value_or(
-        mjs_getId(jointInfo->weldConstraintSpec->element));
+    const int eqId = mjs_getId(jointInfo->weldConstraintSpec->element);
     if (worldInfo->mjModelObj && worldInfo->mjDataObj && eqId >= 0 &&
         eqId < worldInfo->mjModelObj->neq)
     {
@@ -1091,12 +1092,11 @@ Identity JointFeatures::AttachFixedJoint(
   // must be activated in mjData as well, also when its bodies changed and a
   // recompile is pending. A new weld has no compiled id yet; the recompile
   // takes its `active` from the spec.
-  if (worldInfo->mjModelObj)
+  if (worldInfo->mjModelObj && worldInfo->mjDataObj)
   {
     int eqId = mjs_getId(eqSpec->element);
     if (eqId >= 0 && eqId < worldInfo->mjModelObj->neq)
     {
-      jointInfo->weldEqIndex = eqId;
       worldInfo->mjDataObj->eq_active[eqId] = 1;
     }
   }
