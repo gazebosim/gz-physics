@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <memory>
 #include <unordered_map>
+#include <variant>
 
 #include <gz/common/Console.hh>
 #include <gz/common/Profiler.hh>
@@ -650,6 +651,11 @@ void JointFeatures::DetachJoint(const Identity &_jointId)
   GZ_PROFILE("JointFeatures::DetachJoint");
   auto jointInfo = this->ReferenceInterface<JointInfo>(_jointId);
   this->RemoveFixedConstraint(std::size_t(_jointId), jointInfo);
+
+  // A joint made by AttachFixedJoint is gone once it is detached, so do not
+  // keep its entry around. Joints that are part of a model stay.
+  if (std::holds_alternative<FixedConstraintJoint>(jointInfo->identifier))
+    this->joints.erase(std::size_t(_jointId));
 }
 
 /////////////////////////////////////////////////
