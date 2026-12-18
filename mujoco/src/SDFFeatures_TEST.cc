@@ -1184,7 +1184,7 @@ TEST_P(SDFFeatures_TEST, SameMeshFileInSeveralCollisions)
 
 /////////////////////////////////////////////////
 // A mesh file that is new to the world, used by several collisions of a model
-// constructed after the world was compiled, must still get one asset. 
+// constructed after the world was compiled, must still get one asset.
 TEST_P(SDFFeatures_TEST, MeshAssetsAddedAfterCompile)
 {
   const std::string worldStr = R"(
