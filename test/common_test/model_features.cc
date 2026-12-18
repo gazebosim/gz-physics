@@ -69,6 +69,16 @@ using ModelCollisionFeaturesList = gz::physics::FeatureList<
   gz::physics::ModelCollisionEnabled
 >;
 
+using EntityIndexFeaturesList = gz::physics::FeatureList<
+  gz::physics::GetEngineInfo,
+  gz::physics::GetWorldFromEngine,
+  gz::physics::GetModelFromWorld,
+  gz::physics::GetLinkFromModel,
+  gz::physics::GetJointFromModel,
+  gz::physics::GetShapeFromLink,
+  gz::physics::sdf::ConstructSdfWorld
+>;
+
 // ---------------------------------------------------------------------------
 // Typed test fixture
 // ---------------------------------------------------------------------------
@@ -103,6 +113,7 @@ template <typename T> class ModelGravityStaticTest
     : public ModelFeaturesTest<T> {};
 template <typename T> class ModelCollisionTest
     : public ModelFeaturesTest<T> {};
+template <typename T> class EntityIndexTest : public ModelFeaturesTest<T> {};
 
 // ---------------------------------------------------------------------------
 // Helper: load a world from an SDF file using the given engine.
@@ -160,6 +171,9 @@ TYPED_TEST_SUITE(ModelGravityStaticTest, ModelGravityStaticTestTypes);
 
 using ModelCollisionTestTypes = ::testing::Types<ModelCollisionFeaturesList>;
 TYPED_TEST_SUITE(ModelCollisionTest, ModelCollisionTestTypes);
+
+using EntityIndexTestTypes = ::testing::Types<EntityIndexFeaturesList>;
+TYPED_TEST_SUITE(EntityIndexTest, EntityIndexTestTypes);
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -871,6 +885,63 @@ TYPED_TEST(ModelCollisionTest, ModelCollisionDisabledPassThrough)
     // (z=0), which would be impossible if collisions were active.
     EXPECT_LT(afterZ, 0.0);
     EXPECT_LT(afterZ, initialZ);
+  }
+}
+
+//////////////////////////////////////////////////
+// GetIndex() returns the position of an entity within its parent, so the
+// parent lookup by that index returns the same entity.
+TYPED_TEST(EntityIndexTest, IndexWithinParent)
+{
+  for (const std::string &name : this->pluginNames)
+  {
+    gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
+
+    auto engine =
+        gz::physics::RequestEngine3d<EntityIndexFeaturesList>::From(plugin);
+    ASSERT_NE(nullptr, engine);
+
+    auto world = LoadWorld<EntityIndexFeaturesList>(
+        engine, common_test::worlds::kMimicFastSlowPendulumsWorld);
+    ASSERT_NE(nullptr, world);
+    EXPECT_EQ(0u, world->GetIndex());
+    EXPECT_EQ(world, engine->GetWorld(world->GetIndex()));
+
+    std::size_t links = 0;
+    std::size_t joints = 0;
+    std::size_t shapes = 0;
+    ASSERT_GT(world->GetModelCount(), 1u);
+    for (std::size_t m = 0; m < world->GetModelCount(); ++m)
+    {
+      auto model = world->GetModel(m);
+      ASSERT_NE(nullptr, model);
+      EXPECT_EQ(m, model->GetIndex()) << model->GetName();
+
+      for (std::size_t l = 0; l < model->GetLinkCount(); ++l, ++links)
+      {
+        auto link = model->GetLink(l);
+        ASSERT_NE(nullptr, link);
+        EXPECT_EQ(l, link->GetIndex()) << link->GetName();
+
+        for (std::size_t s = 0; s < link->GetShapeCount(); ++s, ++shapes)
+        {
+          auto shape = link->GetShape(s);
+          ASSERT_NE(nullptr, shape);
+          EXPECT_EQ(s, shape->GetIndex()) << shape->GetName();
+        }
+      }
+
+      for (std::size_t j = 0; j < model->GetJointCount(); ++j, ++joints)
+      {
+        auto joint = model->GetJoint(j);
+        ASSERT_NE(nullptr, joint);
+        EXPECT_EQ(j, joint->GetIndex()) << joint->GetName();
+      }
+    }
+    // The world has several of each, so indexes and entity IDs differ.
+    EXPECT_GT(links, 1u);
+    EXPECT_GT(joints, 1u);
+    EXPECT_GT(shapes, 1u);
   }
 }
 
