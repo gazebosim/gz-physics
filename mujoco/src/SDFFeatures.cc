@@ -459,7 +459,7 @@ struct ModelKinematicStructure
       muMesh->scale[1] = _coneSdf->Radius();
       muMesh->scale[2] = _coneSdf->Length() / 2.0;
       // 36 is the number of segments in the DART plugin implementation
-      double params[3] = {36, 0};
+      double params[2] = {36, 0};
       if (mjs_setName(muMesh->element, meshName.c_str()) != 0 ||
           mjs_makeMesh(muMesh, mjMESH_BUILTIN_CONE, params, 2) != 0)
       {
