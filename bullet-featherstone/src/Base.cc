@@ -339,8 +339,30 @@ void updateColliderFlagsRecursive(std::size_t _linkID,
 }
 
 /////////////////////////////////////////////////
-void Base::RemoveFixedConstraint(JointInfo *_jointInfo)
+void Base::RemoveFixedConstraint(std::size_t _jointID, JointInfo *_jointInfo)
 {
+  auto *modelInfo = this->ReferenceInterface<ModelInfo>(_jointInfo->model);
+  ModelInfo *parentModelInfo = nullptr;
+  std::shared_ptr<LinkInfo> parentLinkInfo;
+  if (_jointInfo->parentLinkID.has_value())
+  {
+    // The parent link may be gone already, e.g. if its model was removed
+    auto parentLinkIt = this->links.find(_jointInfo->parentLinkID.value());
+    if (parentLinkIt != this->links.end())
+    {
+      parentLinkInfo = parentLinkIt->second;
+      parentModelInfo =
+          this->ReferenceInterface<ModelInfo>(parentLinkInfo->model);
+    }
+  }
+
+  // Stop tracking the constraint in both models, so that repeated attach and
+  // detach cycles do not leave stale joint IDs behind
+  if (modelInfo)
+    modelInfo->external_constraints.erase(_jointID);
+  if (parentModelInfo)
+    parentModelInfo->external_constraints.erase(_jointID);
+
   if (!_jointInfo->fixedConstraint)
     return;
 
@@ -348,13 +370,8 @@ void Base::RemoveFixedConstraint(JointInfo *_jointInfo)
   // This is done by reverting any collision flag changes
   // made in AttachJoint
   auto *linkInfo = this->ReferenceInterface<LinkInfo>(_jointInfo->childLinkID);
-  ModelInfo *parentModelInfo = nullptr;
-  if (_jointInfo->parentLinkID.has_value())
+  if (parentLinkInfo)
   {
-    auto parentLinkInfo = this->links.at(_jointInfo->parentLinkID.value());
-    parentModelInfo =
-        this->ReferenceInterface<ModelInfo>(parentLinkInfo->model);
-
     btMultiBodyLinkCollider *parentCollider = parentLinkInfo->collider.get();
     btMultiBodyLinkCollider *childCollider = linkInfo->collider.get();
     if (parentCollider && childCollider)
@@ -372,7 +389,6 @@ void Base::RemoveFixedConstraint(JointInfo *_jointInfo)
     }
   }
 
-  auto *modelInfo = this->ReferenceInterface<ModelInfo>(_jointInfo->model);
   if (modelInfo)
   {
     auto *world = this->ReferenceInterface<WorldInfo>(modelInfo->world);

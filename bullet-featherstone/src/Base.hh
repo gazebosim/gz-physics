@@ -837,9 +837,12 @@ class Base : public Implements3d<FeatureList<Feature>>
 
   /// \brief Remove the fixed constraint of a joint made by AttachFixedJoint
   /// from the world and revert the collision changes made when attaching.
-  /// Does nothing if the joint has no fixed constraint.
+  /// The joint ID is also erased from external_constraints of the parent and
+  /// child models. Only that is done if the joint has no fixed constraint.
+  /// \param[in] _jointID ID of the joint.
   /// \param[in] _jointInfo The joint to remove the fixed constraint of.
-  public: void RemoveFixedConstraint(JointInfo *_jointInfo);
+  public: void RemoveFixedConstraint(std::size_t _jointID,
+                                     JointInfo *_jointInfo);
 
   public: bool RemoveModelImpl(const Identity &_parentID,
                                const Identity &_modelID)
@@ -911,23 +914,7 @@ class Base : public Implements3d<FeatureList<Feature>>
       auto jointIt = this->joints.find(jointID);
       if (jointIt == this->joints.end())
         continue;
-      const auto joint = jointIt->second;
-      this->RemoveFixedConstraint(joint.get());
-
-      auto *childModel = this->ReferenceInterface<ModelInfo>(joint->model);
-      if (childModel)
-        childModel->external_constraints.erase(jointID);
-      if (joint->parentLinkID.has_value())
-      {
-        auto parentLinkIt = this->links.find(joint->parentLinkID.value());
-        if (parentLinkIt != this->links.end())
-        {
-          auto *parentModel = this->ReferenceInterface<ModelInfo>(
-              parentLinkIt->second->model);
-          if (parentModel)
-            parentModel->external_constraints.erase(jointID);
-        }
-      }
+      this->RemoveFixedConstraint(jointID, jointIt->second.get());
       this->joints.erase(jointIt);
     }
     model->external_constraints.clear();

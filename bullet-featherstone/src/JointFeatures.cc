@@ -594,11 +594,6 @@ Identity JointFeatures::AttachFixedJoint(
       linkInfo->model
     });
 
-  // Track the constraint in both models so that it is removed with either
-  // of them
-  modelInfo->external_constraints.insert(std::size_t(jointID));
-  parentModelInfo->external_constraints.insert(std::size_t(jointID));
-
   auto parentLinkIdx = parentLinkInfo->indexInModel.value_or(-1);
   auto childLinkIdx = linkInfo->indexInModel.value_or(-1);
   auto *jointInfo = this->ReferenceInterface<JointInfo>(jointID);
@@ -614,6 +609,11 @@ Identity JointFeatures::AttachFixedJoint(
   {
     world->world->addMultiBodyConstraint(jointInfo->fixedConstraint.get());
     jointInfo->fixedConstraint->setMaxAppliedImpulse(btScalar(1e9));
+
+    // Track the constraint in both models so that it is removed with either
+    // of them
+    modelInfo->external_constraints.insert(std::size_t(jointID));
+    parentModelInfo->external_constraints.insert(std::size_t(jointID));
 
     // Make child link static if parent is static
     // This is done by updating collision flags
@@ -649,7 +649,7 @@ void JointFeatures::DetachJoint(const Identity &_jointId)
 {
   GZ_PROFILE("JointFeatures::DetachJoint");
   auto jointInfo = this->ReferenceInterface<JointInfo>(_jointId);
-  this->RemoveFixedConstraint(jointInfo);
+  this->RemoveFixedConstraint(std::size_t(_jointId), jointInfo);
 }
 
 /////////////////////////////////////////////////

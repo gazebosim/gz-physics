@@ -17,6 +17,8 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <string>
+#include <vector>
 
 #include <gz/common/Console.hh>
 #include <gz/plugin/Loader.hh>
@@ -550,8 +552,7 @@ TYPED_TEST(DetachableJointRemoveModelTest, RemoveParentModel)
     // Only bullet-featherstone is checked for now. dartsim keeps the child
     // in place when the parent model is removed, and does not hold a
     // dynamic parent with a static child.
-    if (this->PhysicsEngineName(name) != "bullet-featherstone")
-      continue;
+    CHECK_SUPPORTED_ENGINE(name, "bullet-featherstone")
 
     gz::physics::EnginePtr<gz::physics::FeaturePolicy3d, TypeParam> engine;
     gz::physics::WorldPtr<gz::physics::FeaturePolicy3d, TypeParam> world;
@@ -598,8 +599,7 @@ TYPED_TEST(DetachableJointRemoveModelTest, RemoveChildModel)
   for (const std::string &name : this->pluginNames)
   {
     // See RemoveParentModel
-    if (this->PhysicsEngineName(name) != "bullet-featherstone")
-      continue;
+    CHECK_SUPPORTED_ENGINE(name, "bullet-featherstone")
 
     gz::physics::EnginePtr<gz::physics::FeaturePolicy3d, TypeParam> engine;
     gz::physics::WorldPtr<gz::physics::FeaturePolicy3d, TypeParam> world;
@@ -642,8 +642,7 @@ TYPED_TEST(DetachableJointRemoveModelTest, RemoveNestedParentModel)
   for (const std::string &name : this->pluginNames)
   {
     // See RemoveParentModel
-    if (this->PhysicsEngineName(name) != "bullet-featherstone")
-      continue;
+    CHECK_SUPPORTED_ENGINE(name, "bullet-featherstone")
 
     gz::physics::EnginePtr<gz::physics::FeaturePolicy3d, TypeParam> engine;
     gz::physics::WorldPtr<gz::physics::FeaturePolicy3d, TypeParam> world;
@@ -679,6 +678,90 @@ TYPED_TEST(DetachableJointRemoveModelTest, RemoveNestedParentModel)
         1.99);
 
     EXPECT_NO_THROW(fixedJoint->Detach());
+    this->Step(world, 10);
+  }
+}
+
+/////////////////////////////////////////////////
+// Attach and detach a joint between the same two models a few times, then
+// attach once more and remove the static parent model. Each joint should
+// hold the child while attached. Removing the parent should drop the last
+// joint, and detaching the old joints afterwards should do nothing.
+TYPED_TEST(DetachableJointRemoveModelTest, RepeatedAttachDetachRemoveModel)
+{
+  for (const std::string &name : this->pluginNames)
+  {
+    // See RemoveParentModel
+    CHECK_SUPPORTED_ENGINE(name, "bullet-featherstone")
+
+    gz::physics::EnginePtr<gz::physics::FeaturePolicy3d, TypeParam> engine;
+    gz::physics::WorldPtr<gz::physics::FeaturePolicy3d, TypeParam> world;
+    ASSERT_NO_FATAL_FAILURE(this->ConstructWorld(
+        name, removeModelWorld("parent"), engine, world));
+
+    auto parentLink = world->GetModel("parent")->GetLink("link");
+    auto childLink = world->GetModel("child")->GetLink("link");
+    ASSERT_NE(nullptr, parentLink);
+    ASSERT_NE(nullptr, childLink);
+
+    auto childZ = [&childLink]()
+    {
+      return childLink->FrameDataRelativeToWorld().pose.translation().z();
+    };
+
+    auto attach = [&parentLink, &childLink]()
+    {
+      auto joint = childLink->AttachFixedJoint(parentLink);
+      if (joint)
+      {
+        joint->SetTransformFromParent(
+            parentLink->FrameDataRelativeToWorld().pose.inverse() *
+            childLink->FrameDataRelativeToWorld().pose);
+      }
+      return joint;
+    };
+
+    std::vector<decltype(attach())> oldJoints;
+    for (int i = 0; i < 3; ++i)
+    {
+      auto fixedJoint = attach();
+      ASSERT_NE(nullptr, fixedJoint);
+
+      // The child is held by the static parent
+      const double heldZ = childZ();
+      this->Step(world, 100);
+      EXPECT_NEAR(heldZ, childZ(), 1e-3) << "cycle " << i;
+
+      // Detach without stepping so that the child is still at rest when the
+      // next joint is attached
+      fixedJoint->Detach();
+      oldJoints.push_back(fixedJoint);
+    }
+
+    auto fixedJoint = attach();
+    ASSERT_NE(nullptr, fixedJoint);
+    const double heldZ = childZ();
+    this->Step(world, 100);
+    EXPECT_NEAR(heldZ, childZ(), 1e-3);
+
+    EXPECT_TRUE(world->RemoveModel("parent"));
+    EXPECT_EQ(nullptr, world->GetModel("parent"));
+    ASSERT_NE(nullptr, world->GetModel("child"));
+
+    this->Step(world, 100);
+
+    // The child falls once the parent is gone
+    EXPECT_LT(childZ(), heldZ - 0.01);
+
+    // Detaching the old joints and the last one again should not throw
+    for (auto &oldJoint : oldJoints)
+      EXPECT_NO_THROW(oldJoint->Detach());
+    EXPECT_NO_THROW(fixedJoint->Detach());
+    this->Step(world, 10);
+
+    // The child can still be removed
+    EXPECT_TRUE(world->RemoveModel("child"));
+    EXPECT_EQ(nullptr, world->GetModel("child"));
     this->Step(world, 10);
   }
 }
