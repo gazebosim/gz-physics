@@ -537,14 +537,14 @@ struct ModelKinematicStructure
     muMesh->scale[1] = _scale.Y();
     muMesh->scale[2] = _scale.Z();
     std::vector<float> verts;
-    verts.reserve(3 * mesh->VertexCount());
+    verts.reserve(3 * _mesh.VertexCount());
     std::vector<int> faces;
-    faces.reserve(mesh->IndexCount());
+    faces.reserve(_mesh.IndexCount());
 
     unsigned int vertexOffset = 0;
-    for (unsigned int s = 0; s < mesh->SubMeshCount(); ++s)
+    for (unsigned int s = 0; s < _mesh.SubMeshCount(); ++s)
     {
-      auto subMesh = mesh->SubMeshByIndex(s).lock();
+      auto subMesh = _mesh.SubMeshByIndex(s).lock();
       if (!subMesh)
         continue;
 
@@ -567,7 +567,7 @@ struct ModelKinematicStructure
 
       vertexOffset += subVertCount;
     }
-    
+
     if (verts.empty() || faces.empty())
     {
       gzerr << "Mesh [" << _uri << "] has no vertices or faces." << std::endl;
