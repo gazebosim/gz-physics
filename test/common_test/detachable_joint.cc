@@ -290,6 +290,133 @@ TYPED_TEST(DetachableJointTest, DetachableJointHeavyPayloadWeld)
   }
 }
 
+/////////////////////////////////////////////////
+// Verify that detaching a fixed joint and re-attaching the same child link to
+// a different parent link holds the child against gravity.
+TYPED_TEST(DetachableJointTest, ReattachToDifferentParent)
+{
+  for (const std::string &name : this->pluginNames)
+  {
+    std::cout << "Testing plugin: " << name << std::endl;
+    gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
+
+    auto engine = gz::physics::RequestEngine3d<TypeParam>::From(plugin);
+    ASSERT_NE(nullptr, engine);
+
+    const std::string worldStr = R"(
+    <sdf version="1.9">
+      <world name="reattach_different_parent_world">
+        <model name="ground_plane">
+          <static>true</static>
+          <link name="ground_link">
+            <collision name="ground_collision">
+              <geometry>
+                <plane>
+                  <normal>0 0 1</normal>
+                  <size>20 20</size>
+                </plane>
+              </geometry>
+            </collision>
+          </link>
+        </model>
+        <model name="parent1">
+          <pose>-2 0 0.5 0 0 0</pose>
+          <link name="parent1_link">
+            <inertial>
+              <mass>100.0</mass>
+              <inertia><ixx>10</ixx><iyy>10</iyy><izz>10</izz></inertia>
+            </inertial>
+            <collision name="parent1_collision">
+              <geometry><box><size>2 2 1</size></box></geometry>
+            </collision>
+          </link>
+        </model>
+        <model name="parent2">
+          <pose>2 0 0.5 0 0 0</pose>
+          <link name="parent2_link">
+            <inertial>
+              <mass>100.0</mass>
+              <inertia><ixx>10</ixx><iyy>10</iyy><izz>10</izz></inertia>
+            </inertial>
+            <collision name="parent2_collision">
+              <geometry><box><size>2 2 1</size></box></geometry>
+            </collision>
+          </link>
+        </model>
+        <model name="child">
+          <pose>0 0 1.5 0 0 0</pose>
+          <link name="child_link">
+            <inertial>
+              <mass>1.0</mass>
+              <inertia><ixx>0.1</ixx><iyy>0.1</iyy><izz>0.1</izz></inertia>
+            </inertial>
+            <collision name="child_collision">
+              <geometry><sphere><radius>0.1</radius></sphere></geometry>
+            </collision>
+          </link>
+        </model>
+      </world>
+    </sdf>)";
+
+    sdf::Root root;
+    const sdf::Errors errors = root.LoadSdfString(worldStr);
+    ASSERT_TRUE(errors.empty()) << errors;
+
+    auto world = engine->ConstructWorld(*root.WorldByIndex(0));
+    ASSERT_NE(nullptr, world);
+
+    auto parent1 = world->GetModel("parent1")->GetLink("parent1_link");
+    auto parent2 = world->GetModel("parent2")->GetLink("parent2_link");
+    auto child = world->GetModel("child")->GetLink("child_link");
+    ASSERT_TRUE(parent1 && parent2 && child);
+
+    gz::physics::ForwardStep::Output output;
+    gz::physics::ForwardStep::State state;
+    gz::physics::ForwardStep::Input input;
+
+    // 1. Attach child to parent1 and verify it is held against gravity.
+    const auto poseP1C =
+        parent1->FrameDataRelativeToWorld().pose.inverse() *
+        child->FrameDataRelativeToWorld().pose;
+    auto joint1 = child->AttachFixedJoint(parent1);
+    ASSERT_NE(nullptr, joint1);
+    joint1->SetTransformFromParent(poseP1C);
+
+    for (std::size_t i = 0; i < 100; ++i)
+      world->Step(output, state, input);
+
+    EXPECT_NEAR(1.5, child->FrameDataRelativeToWorld().pose.translation().z(),
+                2e-2);
+
+    // 2. Detach and verify child falls.
+    joint1->Detach();
+    for (std::size_t i = 0; i < 100; ++i)
+      world->Step(output, state, input);
+
+    const auto poseAfterFall = child->FrameDataRelativeToWorld().pose;
+    EXPECT_LT(poseAfterFall.translation().z(), 1.47);
+
+    // 3. Re-attach child to a different parent (parent2) and verify it holds
+    // instead of continuing to fall under gravity.
+    const auto poseP2C =
+        parent2->FrameDataRelativeToWorld().pose.inverse() * poseAfterFall;
+    auto joint2 = child->AttachFixedJoint(parent2);
+    ASSERT_NE(nullptr, joint2);
+    joint2->SetTransformFromParent(poseP2C);
+
+    for (std::size_t i = 0; i < 200; ++i)
+      world->Step(output, state, input);
+
+    const auto poseFinal = child->FrameDataRelativeToWorld().pose;
+    EXPECT_NEAR(poseAfterFall.translation().x(), poseFinal.translation().x(),
+                2e-2);
+    EXPECT_NEAR(poseAfterFall.translation().y(), poseFinal.translation().y(),
+                2e-2);
+    EXPECT_NEAR(poseAfterFall.translation().z(), poseFinal.translation().z(),
+                2e-2);
+  }
+}
+
 
 struct DetachableJointResetFeatureList: gz::physics::FeatureList<
     DetachableJointFeatureList,
