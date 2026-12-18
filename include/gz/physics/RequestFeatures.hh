@@ -22,6 +22,7 @@
 #include <string>
 
 #include <gz/physics/Entity.hh>
+#include <gz/physics/detail/InspectFeatures.hh>
 
 namespace gz
 {
@@ -60,12 +61,28 @@ namespace gz
       /// \return The names of all missing features. Will be empty if no
       /// features are missing. If an invalid entity is given, the list will
       /// contain all features being requested.
+      // Defined inside the class on purpose: with /permissive-, MSVC 19.29
+      // (Visual Studio 2019) leaves a wrong packing state after an
+      // out-of-class definition, and the including file reports C4103.
       template <
           typename PolicyT,
           typename FromFeatureList,
           template <typename, typename> class EntityT>
       static std::set<std::string> MissingFeatureNames(
-          const EntityPtr<EntityT<PolicyT, FromFeatureList>> &_entity);
+          const EntityPtr<EntityT<PolicyT, FromFeatureList>> &_entity)
+      {
+        std::set<std::string> names;
+        if (!_entity.entity || !_entity.entity->pimpl)
+        {
+          detail::InspectFeatures<PolicyT, ToFeatureList>::MissingNames(
+                plugin::PluginPtr(), names);
+          return names;
+        }
+
+        detail::InspectFeatures<PolicyT, ToFeatureList>::MissingNames(
+              *_entity.entity->pimpl, names);
+        return names;
+      }
     };
   }
 }
