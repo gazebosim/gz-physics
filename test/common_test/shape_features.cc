@@ -255,6 +255,10 @@ TEST_F(ShapeIndexFeaturesTest, GetShapeByIndex)
 {
   for (const std::string &name : this->pluginNames)
   {
+#ifdef _WIN32
+    // See https://github.com/gazebosim/gz-physics/issues/483
+    CHECK_UNSUPPORTED_ENGINE(name, "bullet")
+#endif
     std::cout << "Testing plugin: " << name << std::endl;
     gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
 
