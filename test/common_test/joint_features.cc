@@ -761,7 +761,27 @@ TYPED_TEST(JointFeaturesPositionLimitsForceControlTest, JointSetPositionLimitsWi
   }
 }
 
-TYPED_TEST(JointFeaturesPositionLimitsForceControlTest, JointSetVelocityLimitsWithVelocityControl)
+struct JointFeatureVelocityLimitsList : gz::physics::FeatureList<
+    gz::physics::ForwardStep,
+    gz::physics::GetBasicJointState,
+    gz::physics::GetEngineInfo,
+    gz::physics::GetJointFromModel,
+    gz::physics::GetModelFromWorld,
+    gz::physics::SetJointVelocityCommandFeature,
+    gz::physics::SetJointVelocityLimitsFeature,
+    gz::physics::sdf::ConstructSdfWorld
+> { };
+
+template <class T>
+class JointFeaturesVelocityLimitsTest :
+  public JointFeaturesTest<T>{};
+using JointFeaturesVelocityLimitsTestTypes =
+  ::testing::Types<JointFeatureVelocityLimitsList>;
+TYPED_TEST_SUITE(JointFeaturesVelocityLimitsTest,
+                 JointFeaturesVelocityLimitsTestTypes);
+
+TYPED_TEST(JointFeaturesVelocityLimitsTest,
+           JointSetVelocityLimitsWithVelocityControl)
 {
   for (const std::string &name : this->pluginNames)
   {
@@ -769,7 +789,8 @@ TYPED_TEST(JointFeaturesPositionLimitsForceControlTest, JointSetVelocityLimitsWi
     gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
 
     auto engine =
-      gz::physics::RequestEngine3d<JointFeaturePositionLimitsForceControlList>::From(plugin);
+      gz::physics::RequestEngine3d<JointFeatureVelocityLimitsList>::From(
+          plugin);
     ASSERT_NE(nullptr, engine);
 
     sdf::Root root;
@@ -784,6 +805,11 @@ TYPED_TEST(JointFeaturesPositionLimitsForceControlTest, JointSetVelocityLimitsWi
     gz::physics::ForwardStep::State state;
     gz::physics::ForwardStep::Input input;
 
+    // MuJoCo's velocity servo is a proportional controller, so gravity torque
+    // on the swinging pendulum introduces a small steady-state velocity offset.
+    const double tol =
+      (this->PhysicsEngineName(name) == "mujoco") ? 1e-4 : 1e-6;
+
     joint->SetMinVelocity(0, -0.1);
     joint->SetMaxVelocity(0, 0.1);
 
@@ -793,28 +819,28 @@ TYPED_TEST(JointFeaturesPositionLimitsForceControlTest, JointSetVelocityLimitsWi
       world->Step(output, state, input);
     }
 
-    EXPECT_NEAR(0.1, joint->GetVelocity(0), 1e-6);
+    EXPECT_NEAR(0.1, joint->GetVelocity(0), tol);
 
     for (std::size_t i = 0; i < 10; ++i)
     {
       joint->SetVelocityCommand(0, 0.1);
       world->Step(output, state, input);
     }
-    EXPECT_NEAR(0.1, joint->GetVelocity(0), 1e-6);
+    EXPECT_NEAR(0.1, joint->GetVelocity(0), tol);
 
     for (std::size_t i = 0; i < 10; ++i)
     {
       joint->SetVelocityCommand(0, -0.025);
       world->Step(output, state, input);
     }
-    EXPECT_NEAR(-0.025, joint->GetVelocity(0), 1e-6);
+    EXPECT_NEAR(-0.025, joint->GetVelocity(0), tol);
 
     for (std::size_t i = 0; i < 10; ++i)
     {
       joint->SetVelocityCommand(0, -1);
       world->Step(output, state, input);
     }
-    EXPECT_NEAR(-0.1, joint->GetVelocity(0), 1e-6);
+    EXPECT_NEAR(-0.1, joint->GetVelocity(0), tol);
 
     joint->SetMinVelocity(0, -gz::math::INF_D);
     joint->SetMaxVelocity(0, gz::math::INF_D);
@@ -824,7 +850,154 @@ TYPED_TEST(JointFeaturesPositionLimitsForceControlTest, JointSetVelocityLimitsWi
       joint->SetVelocityCommand(0, 1);
       world->Step(output, state, input);
     }
-    EXPECT_NEAR(1, joint->GetVelocity(0), 1e-6);
+    EXPECT_NEAR(1, joint->GetVelocity(0), tol);
+  }
+}
+
+TYPED_TEST(JointFeaturesVelocityLimitsTest,
+           JointSdfVelocityLimitsWithVelocityControl)
+{
+  const std::string worldSdf = R"(
+    <sdf version="1.7">
+      <world name="velocity_limit_world">
+        <gravity>0 0 0</gravity>
+        <model name="velocity_limit_model">
+          <link name="base">
+            <inertial>
+              <mass>10.0</mass>
+            </inertial>
+          </link>
+          <link name="rev_link">
+            <pose>1 0 0 0 0 0</pose>
+            <inertial>
+              <mass>1.0</mass>
+            </inertial>
+          </link>
+          <link name="pris_link">
+            <pose>-1 0 0 0 0 0</pose>
+            <inertial>
+              <mass>1.0</mass>
+            </inertial>
+          </link>
+          <joint name="base_fixed" type="fixed">
+            <parent>world</parent>
+            <child>base</child>
+          </joint>
+          <joint name="rev_joint" type="revolute">
+            <parent>base</parent>
+            <child>rev_link</child>
+            <axis>
+              <xyz>0 0 1</xyz>
+              <limit>
+                <velocity>0.5</velocity>
+              </limit>
+            </axis>
+          </joint>
+          <joint name="pris_joint" type="prismatic">
+            <parent>base</parent>
+            <child>pris_link</child>
+            <axis>
+              <xyz>1 0 0</xyz>
+              <limit>
+                <velocity>0.3</velocity>
+              </limit>
+            </axis>
+          </joint>
+        </model>
+      </world>
+    </sdf>)";
+
+  for (const std::string &name : this->pluginNames)
+  {
+    std::cout << "Testing plugin: " << name << std::endl;
+    gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
+
+    auto engine =
+      gz::physics::RequestEngine3d<JointFeatureVelocityLimitsList>::From(
+          plugin);
+    ASSERT_NE(nullptr, engine);
+
+    sdf::Root root;
+    const sdf::Errors errors = root.LoadSdfString(worldSdf);
+    ASSERT_TRUE(errors.empty()) << errors.front();
+
+    auto world = engine->ConstructWorld(*root.WorldByIndex(0));
+    ASSERT_NE(nullptr, world);
+    auto model = world->GetModel("velocity_limit_model");
+    ASSERT_NE(nullptr, model);
+    auto revJoint = model->GetJoint("rev_joint");
+    ASSERT_NE(nullptr, revJoint);
+    auto prisJoint = model->GetJoint("pris_joint");
+    ASSERT_NE(nullptr, prisJoint);
+
+    gz::physics::ForwardStep::Output output;
+    gz::physics::ForwardStep::State state;
+    gz::physics::ForwardStep::Input input;
+
+    // Positive command exceeding SDF <velocity> limits should be clamped.
+    for (std::size_t i = 0; i < 50; ++i)
+    {
+      revJoint->SetVelocityCommand(0, 2.0);
+      prisJoint->SetVelocityCommand(0, 2.0);
+      world->Step(output, state, input);
+    }
+    EXPECT_NEAR(0.5, revJoint->GetVelocity(0), 1e-6);
+    EXPECT_NEAR(0.3, prisJoint->GetVelocity(0), 1e-6);
+
+    // Negative command exceeding symmetric SDF <velocity> limits should be
+    // clamped.
+    for (std::size_t i = 0; i < 50; ++i)
+    {
+      revJoint->SetVelocityCommand(0, -2.0);
+      prisJoint->SetVelocityCommand(0, -2.0);
+      world->Step(output, state, input);
+    }
+    EXPECT_NEAR(-0.5, revJoint->GetVelocity(0), 1e-6);
+    EXPECT_NEAR(-0.3, prisJoint->GetVelocity(0), 1e-6);
+
+    // In-range command should pass through unclamped.
+    for (std::size_t i = 0; i < 50; ++i)
+    {
+      revJoint->SetVelocityCommand(0, 0.2);
+      prisJoint->SetVelocityCommand(0, -0.1);
+      world->Step(output, state, input);
+    }
+    EXPECT_NEAR(0.2, revJoint->GetVelocity(0), 1e-6);
+    EXPECT_NEAR(-0.1, prisJoint->GetVelocity(0), 1e-6);
+
+    // Runtime SetMinVelocity / SetMaxVelocity should override SDF limits,
+    // including asymmetric bounds.
+    revJoint->SetMinVelocity(0, -0.2);
+    revJoint->SetMaxVelocity(0, 0.8);
+
+    // NaN limits must be ignored and leave the previous limits intact.
+    gz::common::Console::SetVerbosity(0);
+    revJoint->SetMinVelocity(0, std::numeric_limits<double>::quiet_NaN());
+    revJoint->SetMaxVelocity(0, std::numeric_limits<double>::quiet_NaN());
+    gz::common::Console::SetVerbosity(4);
+
+    for (std::size_t i = 0; i < 50; ++i)
+    {
+      revJoint->SetVelocityCommand(0, 2.0);
+      world->Step(output, state, input);
+    }
+    EXPECT_NEAR(0.8, revJoint->GetVelocity(0), 1e-6);
+
+    for (std::size_t i = 0; i < 50; ++i)
+    {
+      revJoint->SetVelocityCommand(0, -2.0);
+      world->Step(output, state, input);
+    }
+    EXPECT_NEAR(-0.2, revJoint->GetVelocity(0), 1e-6);
+
+    // Positive lower bound should clamp a zero command up to the minimum.
+    revJoint->SetMinVelocity(0, 0.25);
+    for (std::size_t i = 0; i < 50; ++i)
+    {
+      revJoint->SetVelocityCommand(0, 0.0);
+      world->Step(output, state, input);
+    }
+    EXPECT_NEAR(0.25, revJoint->GetVelocity(0), 1e-6);
   }
 }
 
