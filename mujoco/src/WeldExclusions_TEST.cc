@@ -25,6 +25,7 @@
 #include <gz/plugin/Loader.hh>
 #include <gz/physics/FeatureList.hh>
 #include <gz/physics/FixedJoint.hh>
+#include <gz/physics/ForwardStep.hh>
 #include <gz/physics/GetEntities.hh>
 #include <gz/physics/Joint.hh>
 #include <gz/physics/RequestEngine.hh>
@@ -40,6 +41,7 @@ using gz::physics::mujoco::WorldInfo;
 struct TestFeatures: public gz::physics::FeatureList<
     gz::physics::AttachFixedJointFeature,
     gz::physics::DetachJointFeature,
+    gz::physics::ForwardStep,
     gz::physics::GetModelFromWorld,
     gz::physics::GetLinkFromModel,
     gz::physics::sdf::ConstructSdfWorld>
@@ -419,4 +421,63 @@ TEST_F(WeldExclusionsTest, DynamicWeldWorldBody)
   EXPECT_NE(-1, clusterMap[wA]);
   EXPECT_EQ(clusterMap[wA], clusterMap[wB]);
   EXPECT_EQ(clusterMap[wA], clusterMap[wWorld]);
+}
+
+/////////////////////////////////////////////////
+// Re-attaching a detached fixed joint (same child and name) to a different
+// parent reuses its weld with new bodies, which needs a recompile. Since
+// MuJoCo 3.14, mj_recompile keeps mjData::eq_active, so the weld must be
+// re-activated in mjData too, not only in the spec.
+TEST_F(WeldExclusionsTest, ReattachToOtherBody)
+{
+  const std::string sdfString = R"(
+<?xml version="1.0" ?>
+<sdf version="1.6">
+  <world name="reattach_world">
+    <model name="MA"><link name="lA"/></model>
+    <model name="MB"><link name="lB"/></model>
+    <model name="MC"><link name="lC"/></model>
+  </world>
+</sdf>
+)";
+
+  WorldInfo *worldInfo = nullptr;
+  WorldPtr world = this->LoadWorld(sdfString, &worldInfo);
+  ASSERT_NE(nullptr, world);
+  ASSERT_NE(nullptr, worldInfo);
+
+  auto linkA = this->GetLink(world, "MA::lA");
+  auto linkB = this->GetLink(world, "MB::lB");
+  auto linkC = this->GetLink(world, "MC::lC");
+  ASSERT_TRUE(linkA && linkB && linkC);
+
+  // Step so that the plugin recompiles the spec itself (RecompileSpec).
+  gz::physics::ForwardStep::Input input;
+  gz::physics::ForwardStep::State state;
+  gz::physics::ForwardStep::Output output;
+
+  auto joint = linkA->AttachFixedJoint(linkB);
+  ASSERT_NE(nullptr, joint);
+  world->Step(output, state, input);
+  joint->Detach();
+  world->Step(output, state, input);
+
+  // Same child and joint name, different parent: the detached weld is reused.
+  auto rejoint = linkA->AttachFixedJoint(linkC);
+  ASSERT_NE(nullptr, rejoint);
+  world->Step(output, state, input);
+
+  const mjModel *m = worldInfo->mjModelObj;
+  const int eqId = mj_name2id(m, mjOBJ_EQUALITY, "MA::fixed");
+  ASSERT_GE(eqId, 0);
+  EXPECT_EQ(mj_name2id(m, mjOBJ_BODY, "MC::lC"), m->eq_obj2id[eqId]);
+  EXPECT_EQ(1, worldInfo->mjDataObj->eq_active[eqId]);
+
+  const int wA = this->GetWeldId(worldInfo, "MA::lA");
+  const int wB = this->GetWeldId(worldInfo, "MB::lB");
+  const int wC = this->GetWeldId(worldInfo, "MC::lC");
+  auto clusterMap = ComputeWeldExclusions(m, worldInfo->mjDataObj);
+  EXPECT_NE(-1, clusterMap[wA]);
+  EXPECT_EQ(clusterMap[wA], clusterMap[wC]);
+  EXPECT_EQ(-1, clusterMap[wB]);
 }

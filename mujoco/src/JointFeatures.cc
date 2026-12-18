@@ -860,11 +860,13 @@ void JointFeatures::SetJointTransformFromParent(const Identity &_id,
   {
     auto weldSpec = jointInfo->weldConstraintSpec;
 
-    // Note: The memory layout of `weldSpec->data` (mjNEQDATA=11 elements) for
+    // Note: The memory layout of `weldSpec->data` (mjNEQDATA=12 elements) for
     // mjEQ_WELD is:
     // data[0..2]: anchor (3 elements)
     // data[3..9]: relpose (7 elements)
     // data[10]: torquescale (1 element)
+    // data[11]: set by the compiler on welds whose relpose mj_setConst
+    //           recomputes; unused by this plugin (1 element)
 
     // We choose the anchor point to be the origin of the child link.
     // Therefore, the anchor in the child frame (data[3..5]) is (0, 0, 0).
@@ -1086,7 +1088,11 @@ Identity JointFeatures::AttachFixedJoint(
 
   eqSpec->active = 1;
 
-  if (!requireRecompile && worldInfo->mjModelObj && worldInfo->mjDataObj)
+  // mj_recompile keeps mjData::eq_active (MuJoCo >= 3.14), so a reused weld
+  // must be activated in mjData as well, also when its bodies changed and a
+  // recompile is pending. A new weld has no compiled id yet; the recompile
+  // takes its `active` from the spec.
+  if (worldInfo->mjModelObj && worldInfo->mjDataObj)
   {
     int eqId = mjs_getId(eqSpec->element);
     if (eqId >= 0 && eqId < worldInfo->mjModelObj->neq)
