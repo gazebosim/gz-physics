@@ -426,6 +426,21 @@ class Base : public Implements3d<FeatureList<Feature>>
         this->shapes.RemoveEntity(sn);
       }
 #endif
+      // Remove any WeldJointConstraints that were created to close a
+      // kinematic loop in this model. The constraint holds references to
+      // body nodes of this skeleton, so leaving it in the solver would keep
+      // it being processed every step after the model is gone.
+      if (this->links.HasEntity(bn))
+      {
+        const auto &linkInfo = this->links.at(bn);
+        for (const auto &weldedNodePair : linkInfo->weldedNodes)
+        {
+          world->getConstraintSolver()->removeConstraint(
+              weldedNodePair.second);
+          this->linkByWeldedNode.erase(weldedNodePair.first);
+        }
+        linkInfo->weldedNodes.clear();
+      }
       this->links.RemoveEntity(bn);
       this->linksByName.erase(::sdf::JoinName(
           world->getName(), ::sdf::JoinName(skel->getName(), bn->getName())));
