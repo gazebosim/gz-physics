@@ -83,6 +83,7 @@ gz_find_package(DART
     collision-bullet
     collision-ode
     utils
+  OPTIONAL_COMPONENTS
     utils-urdf
   CONFIG
   VERSION 6.10
