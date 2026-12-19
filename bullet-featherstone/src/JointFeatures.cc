@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <memory>
 #include <unordered_map>
+#include <variant>
 
 #include <gz/common/Console.hh>
 #include <gz/common/Profiler.hh>
@@ -53,36 +54,6 @@ void recreateJointLimitConstraint(JointInfo *_jointInfo, ModelInfo *_modelInfo,
       static_cast<btScalar>(_jointInfo->axisUpper));
 
   _worldInfo->world->addMultiBodyConstraint(_jointInfo->jointLimits.get());
-}
-
-/////////////////////////////////////////////////
-void updateColliderFlagsRecursive(std::size_t _linkID,
-  const std::unordered_map<std::size_t, std::shared_ptr<JointInfo>> &_joints,
-  const std::unordered_map<std::size_t, std::shared_ptr<LinkInfo>> &_links,
-  std::function<void(LinkInfo *)> _updateColliderCb)
-{
-  GZ_PROFILE("bullet_featherstone::updateColliderFlagsRecursive");
-  btMultiBodyFixedConstraint *fixedConstraint = nullptr;
-  std::size_t childLinkID = 0u;
-  for (const auto &joint : _joints)
-  {
-    if (!joint.second->fixedConstraint)
-      continue;
-    if (!joint.second->parentLinkID.has_value() ||
-        joint.second->parentLinkID.value() != _linkID)
-      continue;
-
-    fixedConstraint =  joint.second->fixedConstraint.get();
-    childLinkID = std::size_t(joint.second->childLinkID);
-  }
-
-  if (!fixedConstraint)
-    return;
-
-  auto childInfo = _links.at(childLinkID);
-  _updateColliderCb(childInfo.get());
-
-  updateColliderFlagsRecursive(childLinkID, _joints, _links, _updateColliderCb);
 }
 
 /////////////////////////////////////////////////
@@ -598,6 +569,11 @@ Identity JointFeatures::AttachFixedJoint(
     world->world->addMultiBodyConstraint(jointInfo->fixedConstraint.get());
     jointInfo->fixedConstraint->setMaxAppliedImpulse(btScalar(1e9));
 
+    // Track the constraint in both models so that it is removed with either
+    // of them
+    modelInfo->external_constraints.insert(std::size_t(jointID));
+    parentModelInfo->external_constraints.insert(std::size_t(jointID));
+
     // Make child link static if parent is static
     // This is done by updating collision flags
     btMultiBodyLinkCollider *parentCollider = parentLinkInfo->collider.get();
@@ -632,16 +608,9 @@ void JointFeatures::DetachJoint(const Identity &_jointId)
 {
   GZ_PROFILE("JointFeatures::DetachJoint");
   auto jointInfo = this->ReferenceInterface<JointInfo>(_jointId);
-  if (jointInfo->fixedConstraint)
-  {
-    // Make links dynamic again as they were originally not static
-    // This is done by reverting any collision flag changes
-    // made in AttachJoint
-    auto *linkInfo = this->ReferenceInterface<LinkInfo>(jointInfo->childLinkID);
-    if (jointInfo->parentLinkID.has_value())
-    {
-      auto parentLinkInfo = this->links.at(jointInfo->parentLinkID.value());
+  this->RemoveFixedConstraint(std::size_t(_jointId), jointInfo);
 
+<<<<<<< HEAD
       btMultiBodyLinkCollider *parentCollider = parentLinkInfo->collider.get();
       btMultiBodyLinkCollider *childCollider = linkInfo->collider.get();
       if (parentCollider && childCollider)
@@ -675,6 +644,12 @@ void JointFeatures::DetachJoint(const Identity &_jointId)
       modelInfo->body->wakeUp();
     }
   }
+=======
+  // A joint made by AttachFixedJoint is gone once it is detached, so do not
+  // keep its entry around. Joints that are part of a model stay.
+  if (std::holds_alternative<FixedConstraintJoint>(jointInfo->identifier))
+    this->joints.erase(std::size_t(_jointId));
+>>>>>>> 47abeed (bullet-featherstone: remove detachable joints with their models (#1201))
 }
 
 /////////////////////////////////////////////////

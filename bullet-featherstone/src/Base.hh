@@ -37,6 +37,7 @@
 #include <Eigen/Geometry>
 
 #include <algorithm>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -437,6 +438,69 @@ inline void makeColliderDynamic(LinkInfo *_linkInfo)
   }
 }
 
+<<<<<<< HEAD
+=======
+/////////////////////////////////////////////////
+/// \brief Call _updateColliderCb on every link that is attached, directly or
+/// through other links, as the child of a fixed constraint whose parent is
+/// the link _linkID.
+void updateColliderFlagsRecursive(std::size_t _linkID,
+  const std::unordered_map<std::size_t, std::shared_ptr<JointInfo>> &_joints,
+  const std::unordered_map<std::size_t, std::shared_ptr<LinkInfo>> &_links,
+  std::function<void(LinkInfo *)> _updateColliderCb);
+
+/////////////////////////////////////////////////
+/// \brief Apply the broadphase filter of colliderFilterGroup and
+/// colliderFilterMask to the collider of a link and re-create its broadphase
+/// proxy if the filter changed. The broadphase applies the filter only when
+/// it creates pairs, so without re-creating the proxy a link made kinematic
+/// would keep its pairs with static colliders and a link made dynamic would
+/// only get them once it has moved. A static collider, including one welded
+/// to a static link by AttachFixedJoint, keeps its static filter;
+/// makeColliderDynamic applies the filter when it is made dynamic.
+inline void updateColliderFilter(WorldInfo *_world, LinkInfo *_link)
+{
+  if (!_link->collider || _link->isStaticOrFixed || isColliderStatic(_link))
+    return;
+
+  btBroadphaseProxy *proxy = _link->collider->getBroadphaseHandle();
+  if (!proxy)
+    return;
+
+  const int group = colliderFilterGroup(*_link);
+  const int mask = colliderFilterMask(*_link);
+  if (proxy->m_collisionFilterGroup == group &&
+      proxy->m_collisionFilterMask == mask)
+    return;
+
+  proxy->m_collisionFilterGroup = group;
+  proxy->m_collisionFilterMask = mask;
+  _world->world->refreshBroadphaseProxy(_link->collider.get());
+
+  // Re-creating the proxy dropped the contact manifolds of the collider.
+  // Wake the body and activate the collider so that they are computed again
+  // on the next step rather than once the body wakes up for another reason:
+  // the narrow phase skips pairs of two inactive colliders, and the collider
+  // of a sleeping body stays inactive until the end of the next step even
+  // after the body is woken up.
+  if (_link->collider->m_multiBody)
+    _link->collider->m_multiBody->wakeUp();
+  _link->collider->activate(true);
+}
+
+/////////////////////////////////////////////////
+/// \brief Recompute LinkInfo::kinematicContacts from the world setting and
+/// collide_without_contact, and update the broadphase filter of the collider
+/// to match. Before the collider is added to the world this only sets the
+/// flag, which CreateLinkCollider then uses for the initial filter.
+inline void updateKinematicContacts(WorldInfo *_world, LinkInfo *_link)
+{
+  _link->kinematicContacts =
+      _world->kinematicContacts || _link->collideWithoutContact;
+  updateColliderFilter(_world, _link);
+}
+
+>>>>>>> 47abeed (bullet-featherstone: remove detachable joints with their models (#1201))
 class Base : public Implements3d<FeatureList<Feature>>
 {
   // Note: Entity ID 0 is reserved for the "engine"
@@ -576,6 +640,15 @@ class Base : public Implements3d<FeatureList<Feature>>
     return this->GenerateIdentity(id, joint);
   }
 
+  /// \brief Remove the fixed constraint of a joint made by AttachFixedJoint
+  /// from the world and revert the collision changes made when attaching.
+  /// The joint ID is also erased from external_constraints of the parent and
+  /// child models. Only that is done if the joint has no fixed constraint.
+  /// \param[in] _jointID ID of the joint.
+  /// \param[in] _jointInfo The joint to remove the fixed constraint of.
+  public: void RemoveFixedConstraint(std::size_t _jointID,
+                                     JointInfo *_jointInfo);
+
   public: bool RemoveModelImpl(const Identity &_parentID,
                                const Identity &_modelID)
   {
@@ -636,6 +709,20 @@ class Base : public Implements3d<FeatureList<Feature>>
       }
     }
 
+
+    // Cleanup fixed constraints that attach this model to other models, e.g.
+    // the ones made by AttachFixedJoint. Iterate over a copy because the
+    // constraint is erased from the sets of both of its models.
+    const auto externalConstraints = model->external_constraints;
+    for (const auto jointID : externalConstraints)
+    {
+      auto jointIt = this->joints.find(jointID);
+      if (jointIt == this->joints.end())
+        continue;
+      this->RemoveFixedConstraint(jointID, jointIt->second.get());
+      this->joints.erase(jointIt);
+    }
+    model->external_constraints.clear();
 
     // Cleanup joints
     for (const auto jointID : model->jointEntityIds)
