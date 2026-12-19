@@ -264,6 +264,107 @@ void GzMultiBody::AddJointDampingStiffnessTorque(int _jointIndex,
   }
 }
 
+/////////////////////////////////////////////////
+void updateColliderFlagsRecursive(std::size_t _linkID,
+  const std::unordered_map<std::size_t, std::shared_ptr<JointInfo>> &_joints,
+  const std::unordered_map<std::size_t, std::shared_ptr<LinkInfo>> &_links,
+  std::function<void(LinkInfo *)> _updateColliderCb)
+{
+  GZ_PROFILE("bullet_featherstone::updateColliderFlagsRecursive");
+  btMultiBodyFixedConstraint *fixedConstraint = nullptr;
+  std::size_t childLinkID = 0u;
+  for (const auto &joint : _joints)
+  {
+    if (!joint.second->fixedConstraint)
+      continue;
+    if (!joint.second->parentLinkID.has_value() ||
+        joint.second->parentLinkID.value() != _linkID)
+      continue;
+
+    fixedConstraint =  joint.second->fixedConstraint.get();
+    childLinkID = std::size_t(joint.second->childLinkID);
+  }
+
+  if (!fixedConstraint)
+    return;
+
+  auto childInfo = _links.at(childLinkID);
+  _updateColliderCb(childInfo.get());
+
+  updateColliderFlagsRecursive(childLinkID, _joints, _links, _updateColliderCb);
+}
+
+/////////////////////////////////////////////////
+void Base::RemoveFixedConstraint(std::size_t _jointID, JointInfo *_jointInfo)
+{
+  auto *modelInfo = this->ReferenceInterface<ModelInfo>(_jointInfo->model);
+  ModelInfo *parentModelInfo = nullptr;
+  std::shared_ptr<LinkInfo> parentLinkInfo;
+  if (_jointInfo->parentLinkID.has_value())
+  {
+    // The parent link may be gone already, e.g. if its model was removed
+    auto parentLinkIt = this->links.find(_jointInfo->parentLinkID.value());
+    if (parentLinkIt != this->links.end())
+    {
+      parentLinkInfo = parentLinkIt->second;
+      parentModelInfo =
+          this->ReferenceInterface<ModelInfo>(parentLinkInfo->model);
+    }
+  }
+
+  // Stop tracking the constraint in both models, so that repeated attach and
+  // detach cycles do not leave stale joint IDs behind
+  if (modelInfo)
+    modelInfo->external_constraints.erase(_jointID);
+  if (parentModelInfo)
+    parentModelInfo->external_constraints.erase(_jointID);
+
+  if (!_jointInfo->fixedConstraint)
+    return;
+
+  // Make links dynamic again as they were originally not static
+  // This is done by reverting any collision flag changes
+  // made in AttachJoint
+  auto *linkInfo = this->ReferenceInterface<LinkInfo>(_jointInfo->childLinkID);
+  if (parentLinkInfo)
+  {
+    btMultiBodyLinkCollider *parentCollider = parentLinkInfo->collider.get();
+    btMultiBodyLinkCollider *childCollider = linkInfo->collider.get();
+    if (parentCollider && childCollider)
+    {
+      parentCollider->setIgnoreCollisionCheck(childCollider, false);
+      childCollider->setIgnoreCollisionCheck(parentCollider, false);
+      btBroadphaseProxy *childProxy = childCollider->getBroadphaseHandle();
+      if (childProxy)
+      {
+        // Recursively make child colliders dynamic if they were originally
+        // not static
+        if (!linkInfo->isStaticOrFixed &&
+            ((childProxy->m_collisionFilterGroup &
+            btBroadphaseProxy::StaticFilter) > 0))
+        {
+          makeColliderDynamic(linkInfo);
+          updateColliderFlagsRecursive(std::size_t(_jointInfo->childLinkID),
+              this->joints, this->links, makeColliderDynamic);
+        }
+      }
+    }
+  }
+
+  if (modelInfo)
+  {
+    auto *world = this->ReferenceInterface<WorldInfo>(modelInfo->world);
+    world->world->removeMultiBodyConstraint(_jointInfo->fixedConstraint.get());
+    _jointInfo->fixedConstraint.reset();
+    _jointInfo->fixedConstraint = nullptr;
+    modelInfo->body->wakeUp();
+    // The parent may have been held by the child, e.g. if the child is
+    // static, so wake it up too
+    if (parentModelInfo && parentModelInfo->body)
+      parentModelInfo->body->wakeUp();
+  }
+}
+
 }  // namespace bullet_featherstone
 }  // namespace physics
 }  // namespace gz
