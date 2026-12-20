@@ -539,9 +539,11 @@ std::size_t EntityManagementFeatures::GetShapeCount(
 Identity EntityManagementFeatures::GetShape(
     const Identity &_linkID, const std::size_t _shapeIndex) const
 {
-  DartShapeNode *const sn =
-      this->ReferenceInterface<LinkInfo>(_linkID)->link->getShapeNode(
-          _shapeIndex);
+  const auto &link = this->ReferenceInterface<LinkInfo>(_linkID)->link;
+  if (_shapeIndex >= link->getNumShapeNodes())
+    return this->GenerateInvalidId();
+
+  DartShapeNode *const sn = link->getShapeNode(_shapeIndex);
 
   // If the shape doesn't exist in "shapes", it means the containing entity has
   // been removed.
