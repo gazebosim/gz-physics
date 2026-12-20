@@ -395,6 +395,16 @@ void Base::RemoveFixedConstraint(std::size_t _jointID, JointInfo *_jointInfo)
     world->world->removeMultiBodyConstraint(_jointInfo->fixedConstraint.get());
     _jointInfo->fixedConstraint.reset();
     _jointInfo->fixedConstraint = nullptr;
+
+    // Contacts cached while the links rotated together may still have
+    // their original world-space normals. Rebuild them on the next step.
+    if (linkInfo->collider && linkInfo->collider->getBroadphaseHandle())
+    {
+      world->world->getPairCache()->cleanProxyFromPairs(
+          linkInfo->collider->getBroadphaseHandle(),
+          world->world->getDispatcher());
+    }
+
     modelInfo->body->wakeUp();
     // The parent may have been held by the child, e.g. if the child is
     // static, so wake it up too

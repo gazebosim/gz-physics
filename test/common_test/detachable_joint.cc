@@ -17,6 +17,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -36,6 +37,7 @@
 #include <gz/physics/ForwardStep.hh>
 #include <gz/physics/FreeGroup.hh>
 #include <gz/physics/FreeJoint.hh>
+#include <gz/physics/GetContacts.hh>
 #include <gz/physics/GetEntities.hh>
 #include <gz/physics/Joint.hh>
 #include <gz/physics/RemoveEntities.hh>
@@ -534,6 +536,82 @@ static std::string removeModelWorld(const std::string &_staticModel,
           nested) +
       removeModelSdf("child", "link", 2.0, _staticModel == "child") +
       "</world></sdf>";
+}
+
+struct DetachableJointContactFeatures : gz::physics::FeatureList<
+    DetachableJointResetFeatureList,
+    gz::physics::GetContactsFromLastStepFeature
+> {};
+
+template <class T>
+using DetachableJointContactTest = DetachableJointRemoveModelTest<T>;
+using DetachableJointContactTypes =
+    ::testing::Types<DetachableJointContactFeatures>;
+TYPED_TEST_SUITE(DetachableJointContactTest, DetachableJointContactTypes);
+
+/////////////////////////////////////////////////
+TYPED_TEST(DetachableJointContactTest, ContactNormalsAfterDetach)
+{
+  for (const std::string &name : this->pluginNames)
+  {
+    CHECK_SUPPORTED_ENGINE(name, "bullet-featherstone")
+
+    // The 0.2 m child and finger boxes overlap by 0.1 mm along Z.
+    // The finger is separate because the fixed joint disables collisions
+    // between the parent and child.
+    const std::string sdf =
+        "<sdf version='1.9'><world name='release'><gravity>0 0 0</gravity>" +
+        removeModelSdf("parent", "link", 0.4, false) +
+        removeModelSdf("child", "link", 0, false) +
+        removeModelSdf("finger", "link", -0.1999, false) +
+        "</world></sdf>";
+    gz::physics::EnginePtr<gz::physics::FeaturePolicy3d, TypeParam> engine;
+    gz::physics::WorldPtr<gz::physics::FeaturePolicy3d, TypeParam> world;
+    ASSERT_NO_FATAL_FAILURE(this->ConstructWorld(name, sdf, engine, world));
+
+    // The order of the colliders determines the sign of the normal.
+    const auto checkNormals = [&](const Eigen::Vector3d &_axis)
+    {
+      const auto contacts = world->GetContactsFromLastStep();
+      ASSERT_FALSE(contacts.empty());
+      for (const auto &contact : contacts)
+      {
+        const auto *data = contact.template Query<
+            typename gz::physics::World3d<TypeParam>::ExtraContactData>();
+        ASSERT_NE(nullptr, data);
+        EXPECT_GT(std::abs(data->normal.dot(_axis)), 0.99);
+      }
+    };
+
+    auto parent = world->GetModel("parent");
+    auto child = world->GetModel("child")->GetLink("link");
+    auto finger = world->GetModel("finger")->FindFreeGroup();
+    ASSERT_NE(nullptr, finger);
+    auto group = parent->FindFreeGroup();
+    ASSERT_NE(nullptr, group);
+    auto joint = child->AttachFixedJoint(parent->GetLink("link"));
+    ASSERT_NE(nullptr, joint);
+    joint->SetTransformFromParent(
+        Eigen::Isometry3d(Eigen::Translation3d(0, 0, -0.4)));
+    this->Step(world, 1);
+    ASSERT_NO_FATAL_FAILURE(checkNormals(Eigen::Vector3d::UnitZ()));
+
+    // Turn the assembly from Z to X. Step once to propagate the parent's
+    // pose to the attached child's collider before moving the finger.
+    const Eigen::AngleAxisd turn(GZ_PI_2, Eigen::Vector3d::UnitY());
+    group->SetWorldPose(Eigen::Translation3d(0.4, 0, 0) * turn);
+    this->Step(world, 1);
+
+    // Tilt the finger slightly so only one edge touches. The other edge
+    // can retain cached contacts with the original Z normals.
+    finger->SetWorldPose(Eigen::Translation3d(-0.2, 0, 0) *
+        Eigen::AngleAxisd(GZ_PI_2 + 0.01, Eigen::Vector3d::UnitY()));
+    this->Step(world, 1);
+    joint->Detach();
+    this->Step(world, 1);
+
+    checkNormals(Eigen::Vector3d::UnitX());
+  }
 }
 
 // Number of steps (1 ms each) to hold the joint before removing a model.
