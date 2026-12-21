@@ -629,10 +629,6 @@ TYPED_TEST(NestedModelRemovalTest, RemoveNestedModelByNameAndIndex)
 {
   for (const std::string &name : this->pluginNames)
   {
-    // tpe and bullet-featherstone do not resolve "::"-scoped nested model
-    // names in world->GetModel().
-    CHECK_UNSUPPORTED_ENGINE(name, "tpe", "bullet-featherstone")
-
     gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
     auto engine =
       gz::physics::RequestEngine3d<TypeParam>::From(plugin);
@@ -672,6 +668,8 @@ TYPED_TEST(NestedModelRemovalTest, RemoveNestedModelByNameAndIndex)
     EXPECT_TRUE(grandChildModel->Removed());
     EXPECT_FALSE(parentModel2->RemoveNestedModel(0));
 
+    // Removal is lazy in some engines (mujoco recompiles its model on the next
+    // step), so step once to check that the world still works afterwards.
     gz::physics::ForwardStep::Input input;
     gz::physics::ForwardStep::State state;
     gz::physics::ForwardStep::Output output;
@@ -697,9 +695,7 @@ TYPED_TEST(NestedModelResetTest, ResetNestedModel)
   for (const std::string &name : this->pluginNames)
   {
     // tpe does not support nested models.
-    // Test crashes in bullet-featherstone due to incorrect resolution of
-    // nested model name
-    CHECK_UNSUPPORTED_ENGINE(name, "tpe", "bullet-featherstone")
+    CHECK_UNSUPPORTED_ENGINE(name, "tpe")
 
     std::cout << "Testing plugin: " << name << std::endl;
     gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);

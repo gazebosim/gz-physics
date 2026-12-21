@@ -572,9 +572,6 @@ TEST_F(CollisionStaticTestFeaturesList, StaticCollisionsWithFixedBaseMovingLink)
     // TPE does not support collision checking with plane shapes.
     CHECK_UNSUPPORTED_ENGINE(name, "tpe")
 
-    // mujoco does not support joints yet
-    CHECK_UNSUPPORTED_ENGINE(name, "mujoco")
-
     std::cout << "Testing plugin: " << name << std::endl;
     gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
 

@@ -94,17 +94,6 @@ void resolveJointIndices(WorldInfo &_worldInfo)
       auto &jointInfo = joint.second;
       if (!jointInfo->joint)
       {
-        // Fixed joint
-        // Resolve weld constraint compiled ID
-        jointInfo->weldEqIndex = std::nullopt;
-        if (jointInfo->weldConstraintSpec)
-        {
-          int eqId = mjs_getId(jointInfo->weldConstraintSpec->element);
-          if (eqId >= 0 && eqId < m->neq)
-          {
-            jointInfo->weldEqIndex = eqId;
-          }
-        }
         continue;
       }
       // Reset in case we encounter errors
@@ -138,31 +127,6 @@ void resolveJointIndices(WorldInfo &_worldInfo)
         continue;
       }
       jointInfo->nv_index = qvelAddr;
-
-      // Resolve screw constraint compiled ID
-      jointInfo->screwEqIndex = std::nullopt;
-      if (jointInfo->screwConstraintSpec)
-      {
-        int eqId = mjs_getId(jointInfo->screwConstraintSpec->element);
-        if (eqId >= 0 && eqId < m->neq)
-        {
-          jointInfo->screwEqIndex = eqId;
-        }
-      }
-
-      // Resolve mimic constraints compiled IDs
-      for (auto &constraint : jointInfo->mimicConstraints)
-      {
-        int eqId = mjs_getId(constraint.spec->element);
-        if (eqId >= 0 && eqId < m->neq)
-        {
-          constraint.eqId = eqId;
-        }
-        else
-        {
-          constraint.eqId = -1;
-        }
-      }
     }
   }
 }

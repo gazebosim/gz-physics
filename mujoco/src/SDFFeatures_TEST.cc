@@ -16,12 +16,14 @@
  */
 
 #include <gtest/gtest.h>
+#include <limits>
 #include <set>
 #include <sstream>
 
 #include <gz/common/Console.hh>
 #include <gz/physics/ForwardStep.hh>
 #include <gz/physics/GetEntities.hh>
+#include <gz/physics/Joint.hh>
 #include <gz/physics/RemoveEntities.hh>
 #include <gz/physics/RequestEngine.hh>
 #include <gz/physics/sdf/ConstructCollision.hh>
@@ -32,6 +34,7 @@
 #include <sdf/Collision.hh>
 #include <sdf/Root.hh>
 #include <sdf/World.hh>
+#include <test/Resources.hh>
 #include <test/Utils.hh>
 
 #include "test/common_test/Worlds.hh"
@@ -43,11 +46,15 @@ using namespace gz;
 
 struct TestFeatureList : physics::FeatureList<
     physics::ForwardStep,
+    physics::GetBasicJointState,
     physics::GetEngineInfo,
+    physics::GetJointFromModel,
     physics::GetWorldFromEngine,
     physics::GetModelFromWorld,
     physics::GetLinkFromModel,
     physics::GetShapeFromLink,
+    physics::SetJointVelocityCommandFeature,
+    physics::SetJointVelocityLimitsFeature,
     physics::sdf::ConstructSdfModel,
     physics::sdf::ConstructSdfWorld,
     physics::sdf::ConstructSdfNestedModel,
@@ -1101,6 +1108,394 @@ TEST_P(SDFFeatures_TEST, ManyStaticModels)
   physics::ForwardStep::State state;
   physics::ForwardStep::Input input;
   world->Step(output, state, input);
+}
+
+/////////////////////////////////////////////////
+// Collisions that use the same mesh file share one MuJoCo mesh asset, and
+// another scale of the file gets its own. MuJoCo requires unique asset names,
+// and the compile of a spec with repeated names fails and leaves an empty
+// model.
+TEST_P(SDFFeatures_TEST, SameMeshFileInSeveralCollisions)
+{
+  const std::string uri = gz::physics::test::resources::kRotatedBoxObj;
+  const std::string worldStr = R"(
+  <sdf version="1.9">
+    <world name="default">
+      <model name="static_steps">
+        <static>true</static>
+        <link name="link">
+          <collision name="step_a">
+            <geometry><mesh><uri>)" + uri + R"(</uri></mesh></geometry>
+          </collision>
+          <collision name="step_b">
+            <pose>2 0 0 0 0 0</pose>
+            <geometry><mesh><uri>)" + uri + R"(</uri></mesh></geometry>
+          </collision>
+          <collision name="step_big">
+            <pose>4 0 0 0 0 0</pose>
+            <geometry>
+              <mesh><uri>)" + uri + R"(</uri><scale>2 2 2</scale></mesh>
+            </geometry>
+          </collision>
+        </link>
+      </model>
+      <model name="body">
+        <pose>0 0 3 0 0 0</pose>
+        <link name="link">
+          <inertial>
+            <mass>1</mass>
+            <inertia><ixx>0.1</ixx><iyy>0.1</iyy><izz>0.1</izz></inertia>
+          </inertial>
+          <collision name="box">
+            <geometry><mesh><uri>)" + uri + R"(</uri></mesh></geometry>
+          </collision>
+        </link>
+      </model>
+    </world>
+  </sdf>)";
+
+  WorldPtr world = this->LoadWorldString(worldStr);
+  ASSERT_NE(nullptr, world);
+
+  auto *worldInfo = static_cast<physics::mujoco::WorldInfo *>(
+      world->FullIdentity().ref.get());
+  const mjModel *m = worldInfo->mjModelObj;
+  ASSERT_NE(nullptr, m);
+
+  EXPECT_EQ(4, m->ngeom);
+  EXPECT_EQ(2, m->nmesh);
+
+  const int stepA = mj_name2id(m, mjOBJ_GEOM, "static_steps::link::step_a");
+  const int stepB = mj_name2id(m, mjOBJ_GEOM, "static_steps::link::step_b");
+  const int stepBig =
+      mj_name2id(m, mjOBJ_GEOM, "static_steps::link::step_big");
+  const int box = mj_name2id(m, mjOBJ_GEOM, "body::link::box");
+  for (const int id : {stepA, stepB, stepBig, box})
+  {
+    ASSERT_GE(id, 0);
+    EXPECT_EQ(mjGEOM_MESH, m->geom_type[id]);
+  }
+
+  // The geoms with scale 1 use the same mesh and the scaled one another.
+  EXPECT_EQ(m->geom_dataid[stepA], m->geom_dataid[stepB]);
+  EXPECT_EQ(m->geom_dataid[stepA], m->geom_dataid[box]);
+  EXPECT_NE(m->geom_dataid[stepA], m->geom_dataid[stepBig]);
+  EXPECT_NEAR(2.0 * m->geom_rbound[stepA], m->geom_rbound[stepBig], 1e-6);
+
+  physics::ForwardStep::Output output;
+  physics::ForwardStep::State state;
+  physics::ForwardStep::Input input;
+  world->Step(output, state, input);
+}
+
+/////////////////////////////////////////////////
+// A mesh file that is new to the world, used by several collisions of a model
+// constructed after the world was compiled, must still get one asset.
+TEST_P(SDFFeatures_TEST, MeshAssetsAddedAfterCompile)
+{
+  const std::string worldStr = R"(
+  <sdf version="1.9">
+    <world name="default">
+      <model name="a">
+        <static>true</static>
+        <link name="link">
+          <collision name="c">
+            <geometry><mesh><uri>)" +
+      gz::physics::test::resources::kVShapeObj + R"(</uri></mesh></geometry>
+          </collision>
+        </link>
+      </model>
+    </world>
+  </sdf>)";
+
+  const std::string modelStr = R"(
+  <sdf version="1.9">
+    <model name="b">
+      <static>true</static>
+      <link name="link">
+        <collision name="c1">
+          <geometry><mesh><uri>)" +
+      gz::physics::test::resources::kRotatedBoxObj + R"(</uri></mesh></geometry>
+        </collision>
+        <collision name="c2">
+          <pose>2 0 0 0 0 0</pose>
+          <geometry><mesh><uri>)" +
+      gz::physics::test::resources::kRotatedBoxObj + R"(</uri></mesh></geometry>
+        </collision>
+      </link>
+    </model>
+  </sdf>)";
+
+  WorldPtr world = this->LoadWorldString(worldStr);
+  ASSERT_NE(nullptr, world);
+  auto *worldInfo = static_cast<physics::mujoco::WorldInfo *>(
+      world->FullIdentity().ref.get());
+
+  physics::ForwardStep::Output output;
+  physics::ForwardStep::State state;
+  physics::ForwardStep::Input input;
+  world->Step(output, state, input);
+  ASSERT_NE(nullptr, worldInfo->mjModelObj);
+  EXPECT_EQ(1, worldInfo->mjModelObj->ngeom);
+  EXPECT_EQ(1, worldInfo->mjModelObj->nmesh);
+
+  sdf::Root root;
+  const sdf::Errors &errors = root.LoadSdfString(modelStr);
+  EXPECT_EQ(0u, errors.size());
+  const sdf::Model *sdfModel = root.Model();
+  ASSERT_NE(nullptr, sdfModel);
+
+  // Construct the model, remove it, and construct it again. The mesh asset
+  // stays in the spec when the model is removed.
+  for (int i = 0; i < 2; ++i)
+  {
+    ASSERT_NE(nullptr, world->ConstructModel(*sdfModel));
+    world->Step(output, state, input);
+
+    const mjModel *m = worldInfo->mjModelObj;
+    ASSERT_NE(nullptr, m);
+    EXPECT_EQ(3, m->ngeom);
+    EXPECT_EQ(2, m->nmesh);
+    const int c1 = mj_name2id(m, mjOBJ_GEOM, "b::link::c1");
+    const int c2 = mj_name2id(m, mjOBJ_GEOM, "b::link::c2");
+    ASSERT_GE(c1, 0);
+    ASSERT_GE(c2, 0);
+    EXPECT_EQ(m->geom_dataid[c1], m->geom_dataid[c2]);
+
+    ASSERT_TRUE(world->RemoveModel("b"));
+    world->Step(output, state, input);
+  }
+}
+
+/////////////////////////////////////////////////
+// Cone collisions with the same name in different links, and cones of the same
+// size, must not give repeated MuJoCo mesh asset names.
+TEST_P(SDFFeatures_TEST, ConesInSeveralLinks)
+{
+  const std::string worldStr = R"(
+  <sdf version="1.9">
+    <world name="default">
+      <model name="m1">
+        <static>true</static>
+        <link name="l1">
+          <collision name="cone">
+            <geometry><cone><radius>0.5</radius><length>1</length></cone>
+            </geometry>
+          </collision>
+        </link>
+        <link name="l2">
+          <collision name="cone">
+            <geometry><cone><radius>0.5</radius><length>1</length></cone>
+            </geometry>
+          </collision>
+        </link>
+      </model>
+      <model name="m2">
+        <static>true</static>
+        <link name="l1">
+          <collision name="cone">
+            <geometry><cone><radius>0.25</radius><length>2</length></cone>
+            </geometry>
+          </collision>
+        </link>
+      </model>
+    </world>
+  </sdf>)";
+
+  WorldPtr world = this->LoadWorldString(worldStr);
+  ASSERT_NE(nullptr, world);
+
+  auto *worldInfo = static_cast<physics::mujoco::WorldInfo *>(
+      world->FullIdentity().ref.get());
+  const mjModel *m = worldInfo->mjModelObj;
+  ASSERT_NE(nullptr, m);
+
+  EXPECT_EQ(3, m->ngeom);
+  EXPECT_EQ(2, m->nmesh);
+
+  const int m1l1 = mj_name2id(m, mjOBJ_GEOM, "m1::l1::cone");
+  const int m1l2 = mj_name2id(m, mjOBJ_GEOM, "m1::l2::cone");
+  const int m2l1 = mj_name2id(m, mjOBJ_GEOM, "m2::l1::cone");
+  for (const int id : {m1l1, m1l2, m2l1})
+  {
+    ASSERT_GE(id, 0);
+    EXPECT_EQ(mjGEOM_MESH, m->geom_type[id]);
+  }
+  EXPECT_EQ(m->geom_dataid[m1l1], m->geom_dataid[m1l2]);
+  EXPECT_NE(m->geom_dataid[m1l1], m->geom_dataid[m2l1]);
+}
+
+/////////////////////////////////////////////////
+// A collision whose mesh file can't be loaded is left out, without leaving a
+// mesh asset behind, and the rest of the model still compiles.
+TEST_P(SDFFeatures_TEST, MissingMeshFile)
+{
+  const std::string worldStr = R"(
+  <sdf version="1.9">
+    <world name="default">
+      <model name="m1">
+        <static>true</static>
+        <link name="link">
+          <collision name="missing">
+            <geometry>
+              <mesh><uri>file:///nonexistent/missing_mesh.obj</uri></mesh>
+            </geometry>
+          </collision>
+          <collision name="valid">
+            <geometry><mesh><uri>)" +
+      gz::physics::test::resources::kRotatedBoxObj + R"(</uri></mesh></geometry>
+          </collision>
+        </link>
+      </model>
+    </world>
+  </sdf>)";
+
+  WorldPtr world = this->LoadWorldString(worldStr);
+  ASSERT_NE(nullptr, world);
+
+  auto *worldInfo = static_cast<physics::mujoco::WorldInfo *>(
+      world->FullIdentity().ref.get());
+  const mjModel *m = worldInfo->mjModelObj;
+  ASSERT_NE(nullptr, m);
+
+  EXPECT_EQ(1, m->ngeom);
+  EXPECT_EQ(1, m->nmesh);
+  EXPECT_EQ(1u, worldInfo->meshAssets.size());
+  EXPECT_EQ(-1, mj_name2id(m, mjOBJ_GEOM, "m1::link::missing"));
+  const int valid = mj_name2id(m, mjOBJ_GEOM, "m1::link::valid");
+  ASSERT_GE(valid, 0);
+  EXPECT_EQ(mjGEOM_MESH, m->geom_type[valid]);
+
+  physics::ForwardStep::Output output;
+  physics::ForwardStep::State state;
+  physics::ForwardStep::Input input;
+  world->Step(output, state, input);
+}
+
+/////////////////////////////////////////////////
+TEST_P(SDFFeatures_TEST, JointVelocityLimits)
+{
+  const std::string worldStr = R"(
+  <sdf version="1.7">
+    <world name="joint_velocity_limits">
+      <gravity>0 0 0</gravity>
+      <model name="m1">
+        <link name="base"><inertial><mass>10.0</mass></inertial></link>
+        <link name="rev_link">
+          <pose>1 0 0 0 0 0</pose>
+          <inertial><mass>1.0</mass></inertial>
+        </link>
+        <link name="univ_link">
+          <pose>-1 0 0 0 0 0</pose>
+          <inertial><mass>1.0</mass></inertial>
+        </link>
+        <joint name="base_fixed" type="fixed">
+          <parent>world</parent>
+          <child>base</child>
+        </joint>
+        <joint name="rev_joint" type="revolute">
+          <parent>base</parent>
+          <child>rev_link</child>
+          <axis>
+            <xyz>0 0 1</xyz>
+            <limit><velocity>-1.0</velocity></limit>
+          </axis>
+        </joint>
+        <joint name="univ_joint" type="universal">
+          <parent>base</parent>
+          <child>univ_link</child>
+          <axis>
+            <xyz>1 0 0</xyz>
+            <limit><velocity>0.4</velocity></limit>
+          </axis>
+          <axis2>
+            <xyz>0 1 0</xyz>
+            <limit><velocity>0.8</velocity></limit>
+          </axis2>
+        </joint>
+      </model>
+    </world>
+  </sdf>)";
+
+  WorldPtr world = this->LoadWorldString(worldStr);
+  ASSERT_NE(nullptr, world);
+  auto model = world->GetModel("m1");
+  ASSERT_NE(nullptr, model);
+
+  auto revJoint = model->GetJoint("rev_joint");
+  auto univJoint = model->GetJoint("univ_joint");
+  auto baseFixed = model->GetJoint("base_fixed");
+  ASSERT_NE(nullptr, revJoint);
+  ASSERT_NE(nullptr, univJoint);
+  ASSERT_NE(nullptr, baseFixed);
+
+  physics::ForwardStep::Output output;
+  physics::ForwardStep::State state;
+  physics::ForwardStep::Input input;
+
+  // Negative SDF <velocity> is unlimited; universal joint DOFs clamp
+  // independently to their respective SDF axis limits.
+  for (std::size_t i = 0; i < 50; ++i)
+  {
+    revJoint->SetVelocityCommand(0, 5.0);
+    univJoint->SetVelocityCommand(0, 2.0);
+    univJoint->SetVelocityCommand(1, -2.0);
+    world->Step(output, state, input);
+  }
+  EXPECT_NEAR(5.0, revJoint->GetVelocity(0), 1e-6);
+  EXPECT_NEAR(0.4, univJoint->GetVelocity(0), 1e-5);
+  EXPECT_NEAR(-0.8, univJoint->GetVelocity(1), 1e-5);
+
+  // Runtime per-DOF updates on universal joint affect only the target DOF.
+  univJoint->SetMaxVelocity(0, 0.2);
+  univJoint->SetMinVelocity(1, -0.3);
+  for (std::size_t i = 0; i < 50; ++i)
+  {
+    univJoint->SetVelocityCommand(0, 2.0);
+    univJoint->SetVelocityCommand(1, -2.0);
+    world->Step(output, state, input);
+  }
+  EXPECT_NEAR(0.2, univJoint->GetVelocity(0), 1e-5);
+  EXPECT_NEAR(-0.3, univJoint->GetVelocity(1), 1e-5);
+
+  // Invalid inputs (fixed joint, invalid DOF, +inf min / -inf max) are
+  // ignored without modifying active limits.
+  revJoint->SetMinVelocity(0, -0.5);
+  revJoint->SetMaxVelocity(0, 0.5);
+  common::Console::SetVerbosity(0);
+  baseFixed->SetMinVelocity(0, -1.0);
+  baseFixed->SetMaxVelocity(0, 1.0);
+  revJoint->SetMinVelocity(1, -1.0);
+  revJoint->SetMaxVelocity(1, 1.0);
+  revJoint->SetMinVelocity(0, std::numeric_limits<double>::infinity());
+  revJoint->SetMaxVelocity(0, -std::numeric_limits<double>::infinity());
+  for (std::size_t i = 0; i < 50; ++i)
+  {
+    revJoint->SetVelocityCommand(0, 2.0);
+    world->Step(output, state, input);
+  }
+  EXPECT_NEAR(0.5, revJoint->GetVelocity(0), 1e-6);
+
+  // Inverted limits (min > max) ignore velocity commands until restored.
+  for (std::size_t i = 0; i < 50; ++i)
+  {
+    revJoint->SetVelocityCommand(0, 0.0);
+    world->Step(output, state, input);
+  }
+  revJoint->SetMinVelocity(0, 1.0);
+  revJoint->SetMaxVelocity(0, 0.5);
+  revJoint->SetVelocityCommand(0, 0.75);
+  world->Step(output, state, input);
+  EXPECT_NEAR(0.0, revJoint->GetVelocity(0), 1e-6);
+
+  revJoint->SetMaxVelocity(0, 1.5);
+  common::Console::SetVerbosity(4);
+  for (std::size_t i = 0; i < 50; ++i)
+  {
+    revJoint->SetVelocityCommand(0, 3.0);
+    world->Step(output, state, input);
+  }
+  EXPECT_NEAR(1.5, revJoint->GetVelocity(0), 1e-6);
 }
 
 INSTANTIATE_TEST_SUITE_P(LoadWorld, SDFFeatures_TEST,

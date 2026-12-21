@@ -23,12 +23,16 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <locale>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <unordered_map>
@@ -158,13 +162,11 @@ void copyStandardJointAxisProperties(
   _joint->actfrcrange[0] = -infIfNeg(_sdfAxis->Effort());
   _joint->actfrcrange[1] = infIfNeg(_sdfAxis->Effort());
 
-  // TODO(azeey) MuJoCo does not natively support velocity limits.
-  // See https://github.com/google-deepmind/mujoco/discussions/2367
-  if (!std::isinf(_sdfAxis->MaxVelocity()))
-  {
-    gzwarn << "The MuJoCo physics engine plugin does not support velocity "
-             "limits\n";
-  }
+  // Note: MuJoCo does not natively enforce joint velocity limits during
+  // passive or force-controlled motion (see
+  // https://github.com/google-deepmind/mujoco/discussions/2367). Velocity
+  // limits are stored in JointInfo and enforced by clamping velocity commands
+  // in JointFeatures::SetJointVelocityCommand, matching bullet-featherstone.
 }
 /////////////////////////////////////////////////
 /// \brief Convert SDFormat screw thread pitch into MuJoCo coordinate ratio.
@@ -174,6 +176,17 @@ void copyStandardJointAxisProperties(
 double convertScrewThreadPitch(const double _pitch)
 {
   return _pitch / (2.0 * GZ_PI);
+}
+
+/////////////////////////////////////////////////
+/// \brief _value printed with all its digits, whatever the locale.
+std::string exactString(double _value)
+{
+  std::ostringstream stream;
+  stream.imbue(std::locale::classic());
+  stream.precision(17);
+  stream << _value;
+  return stream.str();
 }
 
 /////////////////////////////////////////////////
@@ -393,7 +406,11 @@ struct ModelKinematicStructure
     std::cout << "}\n";
   }
 
-  mjsGeom * AddMesh(mjSpec *_spec, mjsBody *_body, const ::sdf::Mesh *_meshSdf)
+  /// \brief Add a mesh geom to _body. Geoms with the same mesh file and
+  /// scale share one MuJoCo mesh asset.
+  /// \return The geom, or nullptr (after a message) on failure.
+  mjsGeom * AddMesh(WorldInfo &_worldInfo, mjsBody *_body,
+                    const ::sdf::Mesh *_meshSdf)
   {
     auto &meshManager = *gz::common::MeshManager::Instance();
     auto *mesh = meshManager.Load(_meshSdf->Uri());
@@ -404,67 +421,161 @@ struct ModelKinematicStructure
       return nullptr;
     }
 
+    // The submesh and its centering are not part of the name because this
+    // plugin does not read them.
+    const auto &scale = _meshSdf->Scale();
+    const std::string meshName = mesh->Name() + "@scale=" +
+        exactString(scale.X()) + "," + exactString(scale.Y()) + "," +
+        exactString(scale.Z());
+
+    return this->AddSharedMesh(_worldInfo, _body, meshName, [&]()
+    {
+      return this->AddMeshAsset(_worldInfo.mjSpecObj, meshName, scale, *mesh,
+                                _meshSdf->Uri());
+    });
+  }
+
+  /// \brief Add a cone geom to _body. Cones of the same size share one
+  /// MuJoCo mesh asset.
+  /// \return The geom, or nullptr (after a message) on failure.
+  mjsGeom * AddCone(WorldInfo &_worldInfo, mjsBody *_body,
+                    const ::sdf::Cone *_coneSdf)
+  {
+    const std::string meshName = "cone@radius=" +
+        exactString(_coneSdf->Radius()) + ",length=" +
+        exactString(_coneSdf->Length());
+
+    return this->AddSharedMesh(_worldInfo, _body, meshName, [&]()
+    {
+      auto *spec = _worldInfo.mjSpecObj;
+      auto *muMesh = mjs_addMesh(spec, nullptr);
+      if (!muMesh)
+      {
+        gzerr << "Failed to add mesh spec for " << meshName << std::endl;
+        return false;
+      }
+      muMesh->scale[0] = _coneSdf->Radius();
+      muMesh->scale[1] = _coneSdf->Radius();
+      muMesh->scale[2] = _coneSdf->Length() / 2.0;
+      // 36 is the number of segments in the DART plugin implementation
+      double params[2] = {36, 0};
+      if (mjs_setName(muMesh->element, meshName.c_str()) != 0 ||
+          mjs_makeMesh(muMesh, mjMESH_BUILTIN_CONE, params, 2) != 0)
+      {
+        gzerr << "Failed to add mesh spec [" << meshName
+              << "]: " << mjs_getError(spec) << std::endl;
+        mjs_delete(spec, muMesh->element);
+        return false;
+      }
+      return true;
+    });
+  }
+
+  /// \brief Add a geom to _body that uses the mesh asset _meshName, adding
+  /// the asset with _addAsset first if the world doesn't have it yet.
+  /// \return The geom, or nullptr (after a message) on failure.
+  mjsGeom * AddSharedMesh(WorldInfo &_worldInfo, mjsBody *_body,
+                          const std::string &_meshName,
+                          const std::function<bool()> &_addAsset)
+  {
+    // Not looked up with mjs_findElement: after a compile or delete that saw
+    // a mesh, it misses the meshes added later.
+    if (_worldInfo.meshAssets.count(_meshName) == 0)
+    {
+      if (!_addAsset())
+        return nullptr;
+      _worldInfo.meshAssets.insert(_meshName);
+    }
+
     auto geom = mjs_addGeom(_body, nullptr);
     if (!geom)
     {
+      gzerr << "Failed to add a geom for mesh [" << _meshName << "]."
+            << std::endl;
       return nullptr;
     }
     geom->type = mjGEOM_MESH;
-    auto meshName = mesh->Name();
-    mjs_setString(geom->meshname, meshName.c_str());
+    mjs_setString(geom->meshname, _meshName.c_str());
+    return geom;
+  }
 
+  /// \brief Add the MuJoCo mesh asset _meshName with the vertices of _mesh.
+  /// A half built asset is removed again on failure.
+  /// \return True if the asset was added.
+  bool AddMeshAsset(mjSpec *_spec, const std::string &_meshName,
+                    const gz::math::Vector3d &_scale,
+                    const gz::common::Mesh &_mesh, const std::string &_uri)
+  {
     auto *muMesh = mjs_addMesh(_spec, nullptr);
     if (!muMesh)
     {
-      gzerr << "Failed to add mesh spec for " << meshName << std::endl;
-      return nullptr;
+      gzerr << "Failed to add mesh spec for " << _meshName << std::endl;
+      return false;
     }
+    auto discard = [&]()
+    {
+      mjs_delete(_spec, muMesh->element);
+      return false;
+    };
 
     if (!muMesh->uservert || !muMesh->userface)
     {
       gzerr << "muMesh uservert or userface array is null for "
-            << meshName << std::endl;
-      return nullptr;
+            << _meshName << std::endl;
+      return discard();
     }
 
-    mjs_setName(muMesh->element, meshName.c_str());
-
-    muMesh->scale[0] = _meshSdf->Scale().X();
-    muMesh->scale[1] = _meshSdf->Scale().Y();
-    muMesh->scale[2] = _meshSdf->Scale().Z();
-    double *verts{nullptr};
-    int *indices{nullptr};
-
-    mesh->FillArrays(&verts, &indices);
-    auto nverts = mesh->VertexCount();
-
-    if (nverts > 0 && nullptr == verts)
+    if (mjs_setName(muMesh->element, _meshName.c_str()) != 0)
     {
-      gzerr << "Mesh [" << _meshSdf->Uri() << "] has " << nverts
-            << " vertices but FillArrays returned null vertices pointer."
-            << std::endl;
-      delete[] indices;
-      return nullptr;
+      gzerr << "Failed to name mesh spec [" << _meshName
+            << "]: " << mjs_getError(_spec) << std::endl;
+      return discard();
     }
 
-    if (mesh->IndexCount() > 0 && nullptr == indices)
+    muMesh->scale[0] = _scale.X();
+    muMesh->scale[1] = _scale.Y();
+    muMesh->scale[2] = _scale.Z();
+    std::vector<float> verts;
+    verts.reserve(3 * _mesh.VertexCount());
+    std::vector<int> faces;
+    faces.reserve(_mesh.IndexCount());
+
+    unsigned int vertexOffset = 0;
+    for (unsigned int s = 0; s < _mesh.SubMeshCount(); ++s)
     {
-      gzerr << "Mesh [" << _meshSdf->Uri() << "] has " << mesh->IndexCount()
-            << " indices but FillArrays returned null indices pointer."
-            << std::endl;
-      delete[] verts;
-      return nullptr;
+      auto subMesh = _mesh.SubMeshByIndex(s).lock();
+      if (!subMesh)
+        continue;
+
+      const unsigned int subVertCount = subMesh->VertexCount();
+      const unsigned int subIndexCount = subMesh->IndexCount();
+      const gz::math::Vector3d *subVerts = subMesh->VertexPtr();
+      const unsigned int *subIndices = subMesh->IndexPtr();
+
+      for (unsigned int i = 0; i < subVertCount; ++i)
+      {
+        verts.push_back(static_cast<float>(subVerts[i].X()));
+        verts.push_back(static_cast<float>(subVerts[i].Y()));
+        verts.push_back(static_cast<float>(subVerts[i].Z()));
+      }
+
+      for (unsigned int i = 0; i < subIndexCount; ++i)
+      {
+        faces.push_back(static_cast<int>(subIndices[i] + vertexOffset));
+      }
+
+      vertexOffset += subVertCount;
     }
 
-    muMesh->uservert->assign(3 * nverts, 0.0);
-    std::transform(verts, verts + 3 * nverts, muMesh->uservert->begin(),
-        [](double val) {return static_cast<float>(val);});
+    if (verts.empty() || faces.empty())
+    {
+      gzerr << "Mesh [" << _uri << "] has no vertices or faces." << std::endl;
+      return discard();
+    }
 
-    mjs_setInt(muMesh->userface, indices, mesh->IndexCount());
-
-    delete[] verts;
-    delete[] indices;
-    return geom;
+    *muMesh->uservert = std::move(verts);
+    *muMesh->userface = std::move(faces);
+    return true;
   }
 
   void AddJoint(Base &_base, mjSpec *_spec, const ::sdf::Joint *sdfJoint,
@@ -486,6 +597,16 @@ struct ModelKinematicStructure
       // This allows us to use the same interface for setting velocity servo
       // commands as well.
       mjsActuator *actuator{nullptr};
+      std::vector<JointInfo::VelocityLimit> velocityLimits;
+      auto appendVelocityLimits = [&](const ::sdf::JointAxis *_sdfAxis,
+                                      std::size_t _dofs = 1)
+      {
+        const double maxVel =
+            (_sdfAxis && !std::isnan(_sdfAxis->MaxVelocity()))
+                ? infIfNeg(_sdfAxis->MaxVelocity())
+                : std::numeric_limits<double>::infinity();
+        velocityLimits.insert(velocityLimits.end(), _dofs, {-maxVel, maxVel});
+      };
       if (sdfJoint->Type() == ::sdf::JointType::PRISMATIC)
       {
         joint = mjs_addJoint(child, nullptr);
@@ -493,6 +614,7 @@ struct ModelKinematicStructure
         const auto *sdfAxis = sdfJoint->Axis(0);
         convertJointAxis(sdfAxis, joint->axis);
         copyStandardJointAxisProperties(joint, sdfAxis);
+        appendVelocityLimits(sdfAxis);
       }
       else if (sdfJoint->Type() == ::sdf::JointType::REVOLUTE)
       {
@@ -501,6 +623,7 @@ struct ModelKinematicStructure
         const auto *sdfAxis = sdfJoint->Axis(0);
         convertJointAxis(sdfAxis, joint->axis);
         copyStandardJointAxisProperties(joint, sdfAxis);
+        appendVelocityLimits(sdfAxis);
       }
       else if (sdfJoint->Type() == ::sdf::JointType::BALL)
       {
@@ -520,6 +643,7 @@ struct ModelKinematicStructure
             joint->range[0] = 0;
           }
         }
+        appendVelocityLimits(sdfAxis, 3);
       }
       else if (sdfJoint->Type() == ::sdf::JointType::SCREW)
       {
@@ -548,6 +672,7 @@ struct ModelKinematicStructure
           // ensure exact kinematic limit enforcement without solver resistance.
           joint->limited = mjLIMITED_FALSE;
         }
+        appendVelocityLimits(sdfAxis1);
 
         joint2 = mjs_addJoint(child, nullptr);
         joint2->type = mjJNT_SLIDE;
@@ -589,6 +714,7 @@ struct ModelKinematicStructure
           convertJointAxis(sdfAxis1, joint->axis);
           copyStandardJointAxisProperties(joint, sdfAxis1);
         }
+        appendVelocityLimits(sdfAxis1);
 
         joint2 = mjs_addJoint(child, nullptr);
         joint2->type = mjJNT_HINGE;
@@ -598,6 +724,7 @@ struct ModelKinematicStructure
           convertJointAxis(sdfAxis2, joint2->axis);
           copyStandardJointAxisProperties(joint2, sdfAxis2);
         }
+        appendVelocityLimits(sdfAxis2);
       }
       else if (sdfJoint->Type() != ::sdf::JointType::FIXED)
       {
@@ -666,6 +793,7 @@ struct ModelKinematicStructure
       jointInfo->childBody = child;
       jointInfo->actuator = actuator;
       jointInfo->worldInfo = worldInfo;
+      jointInfo->velocityLimits = std::move(velocityLimits);
       if (sdfJoint->Type() == ::sdf::JointType::SCREW)
       {
         jointInfo->screwConstraintSpec = eq;
@@ -791,7 +919,6 @@ struct ModelKinematicStructure
     // TODO(azeey) Apply pose of inertia frame.
 
     // Parse collisions
-    std::size_t meshCounter = 0;
     for (std::size_t i = 0; i < link->CollisionCount(); ++i)
     {
       const auto *collision = link->CollisionByIndex(i);
@@ -812,19 +939,7 @@ struct ModelKinematicStructure
         }
         case ::sdf::GeometryType::CONE:
         {
-          geom = mjs_addGeom(child, nullptr);
-          geom->type = mjGEOM_MESH;
-          const std::string meshName =
-              collision->Name() + "_cone_" + std::to_string(meshCounter++);
-          auto *muMesh = mjs_addMesh(_spec, nullptr);
-          mjs_setName(muMesh->element, meshName.c_str());
-          mjs_setString(geom->meshname, meshName.c_str());
-          muMesh->scale[0] = shape->ConeShape()->Radius();
-          muMesh->scale[1] = shape->ConeShape()->Radius();
-          muMesh->scale[2] = shape->ConeShape()->Length() / 2.0;
-          // 36 is the number of segments in the DART plugin implementation
-          double params[3] = {36, 0};
-          mjs_makeMesh(muMesh, mjMESH_BUILTIN_CONE, params, 2);
+          geom = this->AddCone(*worldInfo, child, shape->ConeShape());
           break;
         }
         case ::sdf::GeometryType::CYLINDER:
@@ -874,7 +989,7 @@ struct ModelKinematicStructure
         }
         case ::sdf::GeometryType::MESH:
         {
-          geom = this->AddMesh(worldInfo->mjSpecObj, child, shape->MeshShape());
+          geom = this->AddMesh(*worldInfo, child, shape->MeshShape());
           break;
         }
         case ::sdf::GeometryType::HEIGHTMAP:
@@ -933,6 +1048,11 @@ struct ModelKinematicStructure
         // bounding box of the shape.
         _base.frames[shapeInfo->entityId] = std::make_shared<FrameInfo>(
             child, convertPose(collisionPose), worldInfo);
+      }
+      else
+      {
+        gzerr << "Collision [" << collision->Name() << "] of link ["
+              << link->Name() << "] was not added." << std::endl;
       }
     }
 

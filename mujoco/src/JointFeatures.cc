@@ -150,11 +150,14 @@ void setJointPositionImpl(JointInfo *jointInfo, std::size_t _dof, double _value)
 void updateScrewJointFollower(
     JointInfo *_jointInfo, double _value, double *_mjDataArray, int _baseIndex)
 {
-  if (!_jointInfo->screwEqIndex.has_value())
+  if (!_jointInfo->screwConstraintSpec)
     return;
 
   auto *m = _jointInfo->worldInfo->mjModelObj;
-  const int eqId = *_jointInfo->screwEqIndex;
+  const int eqId = mjs_getId(_jointInfo->screwConstraintSpec->element);
+  if (eqId < 0 || eqId >= m->neq)
+    return;
+
   const double multiplier = m->eq_data[eqId * mjNEQDATA + 1];
 
   // Since the primary rotational hinge and secondary translational slide
@@ -172,7 +175,11 @@ void updateMimicJointFollowers(JointInfo *_jointInfo, std::size_t _dof,
   auto *m = _jointInfo->worldInfo->mjModelObj;
   for (auto &constraint : _jointInfo->mimicConstraints)
   {
-    if (constraint.eqId < 0 || constraint.eqId >= m->neq)
+    if (!constraint.spec)
+      continue;
+
+    const int eqId = mjs_getId(constraint.spec->element);
+    if (eqId < 0 || eqId >= m->neq)
       continue;
 
     // Only update if this constraint targets the DOF/axis currently being set
@@ -190,10 +197,10 @@ void updateMimicJointFollowers(JointInfo *_jointInfo, std::size_t _dof,
         ? followerInfo->nq_index + constraint.followerDof
         : followerInfo->nv_index + constraint.followerDof;
 
-    const double multiplier = m->eq_data[constraint.eqId * mjNEQDATA + 1];
+    const double multiplier = m->eq_data[eqId * mjNEQDATA + 1];
     if (_isQpos)
     {
-      const double offsetTerm = m->eq_data[constraint.eqId * mjNEQDATA + 0];
+      const double offsetTerm = m->eq_data[eqId * mjNEQDATA + 0];
       _mjDataArray[followerAddr] = multiplier * _value + offsetTerm;
     }
     else
@@ -593,10 +600,79 @@ void JointFeatures::SetJointVelocityCommand(
     return;
   }
 
+  double velocity = _value;
+  if (_dof < jointInfo->velocityLimits.size())
+  {
+    auto &limit = jointInfo->velocityLimits[_dof];
+    if (limit.min > limit.max)
+    {
+      if (!limit.invalidRangeWarned)
+      {
+        gzerr << "Minimum velocity limit [" << limit.min
+              << "] is greater than maximum velocity limit [" << limit.max
+              << "] on joint [" << jointInfo->name << " DOF " << _dof
+              << "]. The command will be ignored\n";
+        limit.invalidRangeWarned = true;
+      }
+      return;
+    }
+    velocity = std::clamp(_value, limit.min, limit.max);
+  }
+
   const int actuatorId = ctrlIndex + static_cast<int>(_dof);
   setActuatorMode(jointInfo->worldInfo->mjModelObj, actuatorId, true);
 
-  jointInfo->worldInfo->mjDataObj->ctrl[actuatorId] = _value;
+  jointInfo->worldInfo->mjDataObj->ctrl[actuatorId] = velocity;
+}
+
+/////////////////////////////////////////////////
+void JointFeatures::SetJointMinVelocity(
+    const Identity &_id, std::size_t _dof, double _value)
+{
+  this->SetJointVelocityLimit(_id, _dof, _value, true);
+}
+
+/////////////////////////////////////////////////
+void JointFeatures::SetJointMaxVelocity(
+    const Identity &_id, std::size_t _dof, double _value)
+{
+  this->SetJointVelocityLimit(_id, _dof, _value, false);
+}
+
+/////////////////////////////////////////////////
+void JointFeatures::SetJointVelocityLimit(
+    const Identity &_id, std::size_t _dof, double _value, bool _isMin)
+{
+  auto jointInfo = this->ReferenceInterface<JointInfo>(_id);
+  const char *bound = _isMin ? "minimum" : "maximum";
+  if (!jointInfo->joint)
+  {
+    gzerr << "Cannot set " << bound << " velocity on joint ["
+          << jointInfo->name << "] because it is a fixed joint.\n";
+    return;
+  }
+
+  if (!this->ValidateDofParam(_id, _dof))
+  {
+    return;
+  }
+
+  const bool isInvalidInf =
+      std::isinf(_value) && (_isMin ? _value > 0.0 : _value < 0.0);
+  if (std::isnan(_value) || isInvalidInf)
+  {
+    gzerr << "Invalid " << bound << " joint velocity value [" << _value
+          << "] commanded on joint [" << jointInfo->name << " DOF " << _dof
+          << "]. The command will be ignored\n";
+    return;
+  }
+
+  if (_dof < jointInfo->velocityLimits.size())
+  {
+    auto &limit = jointInfo->velocityLimits[_dof];
+    (_isMin ? limit.min : limit.max) = _value;
+    limit.invalidRangeWarned = false;
+  }
 }
 
 /////////////////////////////////////////////////
@@ -660,7 +736,7 @@ std::size_t JointFeatures::GetJointDegreesOfFreedom(const Identity &_id) const
   }
 
   std::size_t dofs = m->body_dofnum[bodyId];
-  if (jointInfo->screwEqIndex.has_value())
+  if (jointInfo->screwConstraintSpec != nullptr)
   {
     dofs -= 1;
   }
@@ -829,7 +905,6 @@ bool JointFeatures::SetJointMimicConstraint(
 
   MimicConstraintInfo constraint;
   constraint.spec = eqSpec;
-  constraint.eqId = -1;
   constraint.leaderDof = _leaderAxisDof;
   constraint.followerJointInfo = followerJointShared;
   constraint.followerDof = _dof;
@@ -876,10 +951,9 @@ void JointFeatures::SetJointTransformFromParent(const Identity &_id,
     auto m = jointInfo->worldInfo->mjModelObj;
     if (m)
     {
-      int eqId = jointInfo->weldEqIndex.value_or(mjs_getId(weldSpec->element));
+      int eqId = mjs_getId(weldSpec->element);
       if (eqId >= 0 && eqId < m->neq)
       {
-        jointInfo->weldEqIndex = eqId;
         double *eqData = m->eq_data + eqId * mjNEQDATA;
         std::copy(weldSpec->data, weldSpec->data + mjNEQDATA, eqData);
       }
@@ -927,9 +1001,11 @@ void JointFeatures::DetachJoint(const Identity &_jointId)
   if (jointInfo->weldConstraintSpec)
   {
     jointInfo->weldConstraintSpec->active = 0;
-    if (jointInfo->weldEqIndex && worldInfo->mjDataObj)
+    const int eqId = mjs_getId(jointInfo->weldConstraintSpec->element);
+    if (worldInfo->mjModelObj && worldInfo->mjDataObj && eqId >= 0 &&
+        eqId < worldInfo->mjModelObj->neq)
     {
-      worldInfo->mjDataObj->eq_active[jointInfo->weldEqIndex.value()] = 0;
+      worldInfo->mjDataObj->eq_active[eqId] = 0;
     }
     jointInfo->weldConstraintSpec = nullptr;
 
@@ -1079,12 +1155,11 @@ Identity JointFeatures::AttachFixedJoint(
 
   eqSpec->active = 1;
 
-  if (!requireRecompile && worldInfo->mjModelObj)
+  if (!requireRecompile && worldInfo->mjModelObj && worldInfo->mjDataObj)
   {
     int eqId = mjs_getId(eqSpec->element);
     if (eqId >= 0 && eqId < worldInfo->mjModelObj->neq)
     {
-      jointInfo->weldEqIndex = eqId;
       worldInfo->mjDataObj->eq_active[eqId] = 1;
     }
   }
