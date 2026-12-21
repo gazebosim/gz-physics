@@ -40,7 +40,8 @@ struct JointFeatureList : FeatureList<
   AttachFixedJointFeature,
   DetachJointFeature,
   SetJointTransformFromParentFeature,
-  SetJointVelocityCommandFeature
+  SetJointVelocityCommandFeature,
+  SetJointVelocityLimitsFeature
   // GetJointTransmittedWrench,
   // GetPrismaticJointProperties,
   // GetRevoluteJointProperties,
@@ -51,7 +52,6 @@ struct JointFeatureList : FeatureList<
   // SetJointPositionLimitsFeature,
   // SetJointSpringReferenceFeature,
   // SetJointSpringStiffnessFeature,
-  // SetJointVelocityLimitsFeature,
   // SetPrismaticJointProperties,
   // SetRevoluteJointProperties
 > { };
@@ -139,6 +139,18 @@ class JointFeatures :
       const Identity &_id, std::size_t _dof,
       double _value) override;
 
+  public: void SetJointMinVelocity(
+      const Identity &_id, std::size_t _dof,
+      double _value) override;
+
+  public: void SetJointMaxVelocity(
+      const Identity &_id, std::size_t _dof,
+      double _value) override;
+
+  private: void SetJointVelocityLimit(
+      const Identity &_id, std::size_t _dof,
+      double _value, bool _isMin);
+
   #if 0
   // ----- Free Joint -----
   public: Identity CastToFreeJoint(
@@ -180,14 +192,6 @@ class JointFeatures :
       double _value) override;
 
   public: void SetJointMaxPosition(
-      const Identity &_id, std::size_t _dof,
-      double _value) override;
-
-  public: void SetJointMinVelocity(
-      const Identity &_id, std::size_t _dof,
-      double _value) override;
-
-  public: void SetJointMaxVelocity(
       const Identity &_id, std::size_t _dof,
       double _value) override;
 
