@@ -309,6 +309,108 @@ TYPED_TEST(JointFeaturesTest, JointSetPositionWithContact)
   }
 }
 
+/////////////////////////////////////////////////
+// Verify that velocity commands on an effort-limited joint converge smoothly
+// without chattering around the setpoint (even when the setpoint error is
+// smaller than one step's max delta-v = effort * dt / J).
+TYPED_TEST(JointFeaturesTest, JointSetVelocityCommandWithEffortLimit)
+{
+  const std::string worldStr = R"(
+  <sdf version="1.9">
+    <world name="effort_limited_vel_world">
+      <gravity>0 0 0</gravity>
+      <model name="rotor">
+        <link name="base">
+          <inertial>
+            <mass>1.0</mass>
+            <inertia><ixx>0.1</ixx><iyy>0.1</iyy><izz>0.1</izz></inertia>
+          </inertial>
+        </link>
+        <joint name="fix_to_world" type="fixed">
+          <parent>world</parent>
+          <child>base</child>
+        </joint>
+        <link name="arm">
+          <inertial>
+            <mass>1.0</mass>
+            <inertia><ixx>0.01</ixx><iyy>0.01</iyy><izz>0.01</izz></inertia>
+          </inertial>
+        </link>
+        <joint name="j1" type="revolute">
+          <parent>base</parent>
+          <child>arm</child>
+          <axis>
+            <xyz>1 0 0</xyz>
+            <limit>
+              <effort>10.0</effort>
+            </limit>
+          </axis>
+        </joint>
+      </model>
+    </world>
+  </sdf>)";
+
+  for (const std::string &name : this->pluginNames)
+  {
+    std::cout << "Testing plugin: " << name << std::endl;
+    gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
+
+    auto engine = gz::physics::RequestEngine3d<JointFeatureList>::From(plugin);
+    ASSERT_NE(nullptr, engine);
+
+    sdf::Root root;
+    const sdf::Errors errors = root.LoadSdfString(worldStr);
+    ASSERT_TRUE(errors.empty()) << errors.front();
+
+    auto world = engine->ConstructWorld(*root.WorldByIndex(0));
+    ASSERT_NE(nullptr, world);
+
+    auto model = world->GetModel("rotor");
+    ASSERT_NE(nullptr, model);
+    auto joint = model->GetJoint("j1");
+    ASSERT_NE(nullptr, joint);
+
+    gz::physics::ForwardStep::Output output;
+    gz::physics::ForwardStep::State state;
+    gz::physics::ForwardStep::Input input;
+
+    // 1. Moderate setpoint (0.5 rad/s < dv_max = 1.0 rad/s): must converge
+    // smoothly and hold without chattering on consecutive steps.
+    for (std::size_t i = 0; i < 20; ++i)
+    {
+      joint->SetVelocityCommand(0, 0.5);
+      world->Step(output, state, input);
+      if (i >= 10)
+      {
+        EXPECT_NEAR(0.5, joint->GetVelocity(0), 1e-2) << "step " << i;
+      }
+    }
+
+    // 2. Large step transient (0.5 -> 5.0 rad/s, effort-limited ramp): must
+    // reach and hold the setpoint smoothly without chattering.
+    for (std::size_t i = 0; i < 30; ++i)
+    {
+      joint->SetVelocityCommand(0, 5.0);
+      world->Step(output, state, input);
+      if (i >= 20)
+      {
+        EXPECT_NEAR(5.0, joint->GetVelocity(0), 1e-2) << "step " << i;
+      }
+    }
+
+    // 3. Brake back to zero velocity smoothly without chattering.
+    for (std::size_t i = 0; i < 30; ++i)
+    {
+      joint->SetVelocityCommand(0, 0.0);
+      world->Step(output, state, input);
+      if (i >= 20)
+      {
+        EXPECT_NEAR(0.0, joint->GetVelocity(0), 1e-2) << "step " << i;
+      }
+    }
+  }
+}
+
 struct JointFeaturePositionLimitsList : gz::physics::FeatureList<
     gz::physics::ForwardStep,
     gz::physics::GetBasicJointProperties,
