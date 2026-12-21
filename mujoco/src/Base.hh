@@ -26,6 +26,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -220,10 +221,6 @@ struct MimicConstraintInfo
   /// \brief Pointer to the equality constraint spec element in mjSpec.
   mjsEquality* spec{nullptr};
 
-  /// \brief The compiled equality constraint index in the active mjModel.
-  /// Set to -1 if the constraint is not currently compiled/active.
-  int eqId{-1};
-
   /// \brief The specific degree-of-freedom (axis index) of the leader joint
   /// that acts as the driver for this constraint.
   std::size_t leaderDof{0};
@@ -259,8 +256,6 @@ struct JointInfo
   std::optional<std::size_t> ballJointCacheIndex{std::nullopt};
   // Pointer to the screw joint equality constraint in the spec
   mjsEquality* screwConstraintSpec{nullptr};
-  // Compiled screw joint equality constraint index in mjModel (max 1)
-  std::optional<int> screwEqIndex{std::nullopt};
   // Mimic constraints where this joint is the leader.
   // Storing constraints on the leader (rather than the followers) supports:
   // 1. One-to-many cases where one leader drives multiple followers.
@@ -269,8 +264,6 @@ struct JointInfo
   std::vector<MimicConstraintInfo> mimicConstraints;
   // Pointer to the weld joint equality constraint in the spec
   mjsEquality* weldConstraintSpec{nullptr};
-  // Compiled weld joint equality constraint index in mjModel (max 1)
-  std::optional<int> weldEqIndex{std::nullopt};
 };
 
 
@@ -350,6 +343,11 @@ struct WorldInfo
   bool specDirty{true};
   std::string name{};
   std::vector<std::shared_ptr<JointInfo>> joints{};
+
+  /// \brief Names of the mesh assets in the spec, one per mesh file and
+  /// scale (or cone size), shared by the geoms that use them.
+  std::unordered_set<std::string> meshAssets{};
+
   // Key2 is the scoped name of the model, including the world name
   detail::EntityStorage<std::shared_ptr<ModelInfo>, std::string> models;
 
