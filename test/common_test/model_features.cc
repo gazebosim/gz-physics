@@ -33,7 +33,11 @@
 #include <gz/physics/RequestEngine.hh>
 #include <gz/physics/sdf/ConstructWorld.hh>
 
+#include <sdf/Collision.hh>
+#include <sdf/Link.hh>
+#include <sdf/Model.hh>
 #include <sdf/Root.hh>
+#include <sdf/World.hh>
 
 // ---------------------------------------------------------------------------
 // Feature list
@@ -905,6 +909,15 @@ TYPED_TEST(EntityIndexTest, IndexWithinParent)
         engine, common_test::worlds::kMimicFastSlowPendulumsWorld);
     ASSERT_NE(nullptr, world);
     EXPECT_EQ(0u, world->GetIndex());
+
+    // Shapes are looked up by their SDF collision name, so the expected index
+    // is the collision's position within its link in the SDF file.
+    sdf::Root root;
+    ASSERT_TRUE(
+        root.Load(common_test::worlds::kMimicFastSlowPendulumsWorld).empty());
+    const sdf::World *sdfWorld = root.WorldByIndex(0);
+    ASSERT_NE(nullptr, sdfWorld);
+    ASSERT_EQ(sdfWorld->ModelCount(), world->GetModelCount());
     EXPECT_EQ(world, engine->GetWorld(world->GetIndex()));
 
     std::size_t links = 0;
@@ -916,6 +929,8 @@ TYPED_TEST(EntityIndexTest, IndexWithinParent)
       auto model = world->GetModel(m);
       ASSERT_NE(nullptr, model);
       EXPECT_EQ(m, model->GetIndex()) << model->GetName();
+      const sdf::Model *sdfModel = sdfWorld->ModelByIndex(m);
+      ASSERT_NE(nullptr, sdfModel);
 
       for (std::size_t l = 0; l < model->GetLinkCount(); ++l, ++links)
       {
@@ -923,11 +938,15 @@ TYPED_TEST(EntityIndexTest, IndexWithinParent)
         ASSERT_NE(nullptr, link);
         EXPECT_EQ(l, link->GetIndex()) << link->GetName();
 
-        for (std::size_t s = 0; s < link->GetShapeCount(); ++s, ++shapes)
+        const sdf::Link *sdfLink = sdfModel->LinkByName(link->GetName());
+        ASSERT_NE(nullptr, sdfLink) << link->GetName();
+        ASSERT_EQ(sdfLink->CollisionCount(), link->GetShapeCount());
+        for (std::size_t s = 0; s < sdfLink->CollisionCount(); ++s, ++shapes)
         {
-          auto shape = link->GetShape(s);
-          ASSERT_NE(nullptr, shape);
-          EXPECT_EQ(s, shape->GetIndex()) << shape->GetName();
+          const std::string &shapeName = sdfLink->CollisionByIndex(s)->Name();
+          auto shape = link->GetShape(shapeName);
+          ASSERT_NE(nullptr, shape) << shapeName;
+          EXPECT_EQ(s, shape->GetIndex()) << shapeName;
         }
       }
 
