@@ -560,7 +560,10 @@ enum class AttachedLink
   // Another link of the child model
   kOther,
   // A link of a model nested in the child model
-  kNested
+  kNested,
+  // A link of a separate model, which holds the child model through a chain of
+  // two more fixed joints
+  kSeparate
 };
 
 /////////////////////////////////////////////////
@@ -602,6 +605,14 @@ void testContactNormalsAfterDetach(Test *_test, AttachedLink _attachedLink)
           "  <parent>link</parent><child>nested::attached</child>"
           "</joint>";
     }
+    std::string separate;
+    if (_attachedLink == AttachedLink::kSeparate)
+    {
+      separate = "<model name='middle'><pose>0 0.5 0 0 0 0</pose>" +
+          attachedLink + "</model>"
+          "<model name='separate'><pose>0 1 0 0 0 0</pose>" +
+          attachedLink + "</model>";
+    }
 
     // The 0.2 m child and finger boxes overlap by 0.1 mm along Z.
     // The finger is separate because the fixed joint disables collisions
@@ -610,7 +621,7 @@ void testContactNormalsAfterDetach(Test *_test, AttachedLink _attachedLink)
         "<sdf version='1.9'><world name='release'><gravity>0 0 0</gravity>" +
         removeModelSdf("parent", "link", 0.4, false) +
         removeModelSdf("child", "link", 0, false, extra) +
-        removeModelSdf("finger", "link", -0.1999, false) +
+        removeModelSdf("finger", "link", -0.1999, false) + separate +
         "</world></sdf>";
     gz::physics::EnginePtr<gz::physics::FeaturePolicy3d, T> engine;
     gz::physics::WorldPtr<gz::physics::FeaturePolicy3d, T> world;
@@ -641,8 +652,22 @@ void testContactNormalsAfterDetach(Test *_test, AttachedLink _attachedLink)
       ASSERT_NE(nullptr, nested);
       child = nested->GetLink("attached");
     }
+    double attachedY = _attachedLink == AttachedLink::kRoot ? 0 : 0.5;
+    if (_attachedLink == AttachedLink::kSeparate)
+    {
+      auto middle = world->GetModel("middle")->GetLink("attached");
+      auto separateLink = world->GetModel("separate")->GetLink("attached");
+      const Eigen::Isometry3d offset(Eigen::Translation3d(0, -0.5, 0));
+      auto middleJoint = middle->AttachFixedJoint(separateLink);
+      ASSERT_NE(nullptr, middleJoint);
+      middleJoint->SetTransformFromParent(offset);
+      auto childJoint = child->AttachFixedJoint(middle);
+      ASSERT_NE(nullptr, childJoint);
+      childJoint->SetTransformFromParent(offset);
+      child = separateLink;
+      attachedY = 1;
+    }
     ASSERT_NE(nullptr, child);
-    const double attachedY = _attachedLink == AttachedLink::kRoot ? 0 : 0.5;
     auto finger = world->GetModel("finger")->FindFreeGroup();
     ASSERT_NE(nullptr, finger);
     auto group = parent->FindFreeGroup();
@@ -691,6 +716,13 @@ TYPED_TEST(DetachableJointContactTest, ContactNormalsAfterDetachNestedLink)
 {
   testContactNormalsAfterDetach<TestFixture, TypeParam>(
       this, AttachedLink::kNested);
+}
+
+/////////////////////////////////////////////////
+TYPED_TEST(DetachableJointContactTest, ContactNormalsAfterDetachSeparateModel)
+{
+  testContactNormalsAfterDetach<TestFixture, TypeParam>(
+      this, AttachedLink::kSeparate);
 }
 
 // Number of steps (1 ms each) to hold the joint before removing a model.

@@ -25,6 +25,7 @@
 #include <gz/math/Quaternion.hh>
 #include <gz/math/Vector3.hh>
 
+#include <unordered_set>
 #include <utility>
 
 namespace
@@ -399,14 +400,36 @@ void Base::RemoveFixedConstraint(std::size_t _jointID, JointInfo *_jointInfo)
     // Work around an upstream Bullet bug: contacts cached while the models
     // rotated together may still have their original world-space normals, see
     // https://github.com/bulletphysics/bullet3/issues/4839
-    // Clean the cached pairs of all links of the child's multibody, including
-    // links of nested models, so that contacts are rebuilt on the next step.
+    // Clean the cached pairs of everything that moved with the child, so that
+    // contacts are rebuilt on the next step: all links of the child's
+    // multibody, including links of nested models, and of the multibodies that
+    // are still connected to it through other fixed constraints.
+    std::unordered_set<const btMultiBody *> bodies{modelInfo->body.get()};
+    for (bool added = true; added;)
+    {
+      added = false;
+      for (const auto &[jointID, joint] : this->joints)
+      {
+        if (!joint->fixedConstraint)
+          continue;
+        const btMultiBody *bodyA = joint->fixedConstraint->getMultiBodyA();
+        const btMultiBody *bodyB = joint->fixedConstraint->getMultiBodyB();
+        const bool hasA = bodies.count(bodyA) != 0;
+        const bool hasB = bodies.count(bodyB) != 0;
+        if (hasA != hasB)
+        {
+          bodies.insert(hasA ? bodyB : bodyA);
+          added = true;
+        }
+      }
+    }
+
     // Go through the links map because the collider pointers in the multibody
     // may be dangling if this is called while the model is being removed.
     for (const auto &[linkID, link] : this->links)
     {
       if (link->collider &&
-          link->collider->m_multiBody == modelInfo->body.get() &&
+          bodies.count(link->collider->m_multiBody) &&
           link->collider->getBroadphaseHandle())
       {
         world->world->getPairCache()->cleanProxyFromPairs(
