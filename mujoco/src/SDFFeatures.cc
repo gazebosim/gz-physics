@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <functional>
 #include <iostream>
@@ -161,13 +162,11 @@ void copyStandardJointAxisProperties(
   _joint->actfrcrange[0] = -infIfNeg(_sdfAxis->Effort());
   _joint->actfrcrange[1] = infIfNeg(_sdfAxis->Effort());
 
-  // TODO(azeey) MuJoCo does not natively support velocity limits.
-  // See https://github.com/google-deepmind/mujoco/discussions/2367
-  if (!std::isinf(_sdfAxis->MaxVelocity()))
-  {
-    gzwarn << "The MuJoCo physics engine plugin does not support velocity "
-             "limits\n";
-  }
+  // Note: MuJoCo does not natively enforce joint velocity limits during
+  // passive or force-controlled motion (see
+  // https://github.com/google-deepmind/mujoco/discussions/2367). Velocity
+  // limits are stored in JointInfo and enforced by clamping velocity commands
+  // in JointFeatures::SetJointVelocityCommand, matching bullet-featherstone.
 }
 /////////////////////////////////////////////////
 /// \brief Convert SDFormat screw thread pitch into MuJoCo coordinate ratio.
@@ -598,6 +597,16 @@ struct ModelKinematicStructure
       // This allows us to use the same interface for setting velocity servo
       // commands as well.
       mjsActuator *actuator{nullptr};
+      std::vector<JointInfo::VelocityLimit> velocityLimits;
+      auto appendVelocityLimits = [&](const ::sdf::JointAxis *_sdfAxis,
+                                      std::size_t _dofs = 1)
+      {
+        const double maxVel =
+            (_sdfAxis && !std::isnan(_sdfAxis->MaxVelocity()))
+                ? infIfNeg(_sdfAxis->MaxVelocity())
+                : std::numeric_limits<double>::infinity();
+        velocityLimits.insert(velocityLimits.end(), _dofs, {-maxVel, maxVel});
+      };
       if (sdfJoint->Type() == ::sdf::JointType::PRISMATIC)
       {
         joint = mjs_addJoint(child, nullptr);
@@ -605,6 +614,7 @@ struct ModelKinematicStructure
         const auto *sdfAxis = sdfJoint->Axis(0);
         convertJointAxis(sdfAxis, joint->axis);
         copyStandardJointAxisProperties(joint, sdfAxis);
+        appendVelocityLimits(sdfAxis);
       }
       else if (sdfJoint->Type() == ::sdf::JointType::REVOLUTE)
       {
@@ -613,6 +623,7 @@ struct ModelKinematicStructure
         const auto *sdfAxis = sdfJoint->Axis(0);
         convertJointAxis(sdfAxis, joint->axis);
         copyStandardJointAxisProperties(joint, sdfAxis);
+        appendVelocityLimits(sdfAxis);
       }
       else if (sdfJoint->Type() == ::sdf::JointType::BALL)
       {
@@ -632,6 +643,7 @@ struct ModelKinematicStructure
             joint->range[0] = 0;
           }
         }
+        appendVelocityLimits(sdfAxis, 3);
       }
       else if (sdfJoint->Type() == ::sdf::JointType::SCREW)
       {
@@ -660,6 +672,7 @@ struct ModelKinematicStructure
           // ensure exact kinematic limit enforcement without solver resistance.
           joint->limited = mjLIMITED_FALSE;
         }
+        appendVelocityLimits(sdfAxis1);
 
         joint2 = mjs_addJoint(child, nullptr);
         joint2->type = mjJNT_SLIDE;
@@ -701,6 +714,7 @@ struct ModelKinematicStructure
           convertJointAxis(sdfAxis1, joint->axis);
           copyStandardJointAxisProperties(joint, sdfAxis1);
         }
+        appendVelocityLimits(sdfAxis1);
 
         joint2 = mjs_addJoint(child, nullptr);
         joint2->type = mjJNT_HINGE;
@@ -710,6 +724,7 @@ struct ModelKinematicStructure
           convertJointAxis(sdfAxis2, joint2->axis);
           copyStandardJointAxisProperties(joint2, sdfAxis2);
         }
+        appendVelocityLimits(sdfAxis2);
       }
       else if (sdfJoint->Type() != ::sdf::JointType::FIXED)
       {
@@ -778,6 +793,7 @@ struct ModelKinematicStructure
       jointInfo->childBody = child;
       jointInfo->actuator = actuator;
       jointInfo->worldInfo = worldInfo;
+      jointInfo->velocityLimits = std::move(velocityLimits);
       if (sdfJoint->Type() == ::sdf::JointType::SCREW)
       {
         jointInfo->screwConstraintSpec = eq;

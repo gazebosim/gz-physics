@@ -22,6 +22,7 @@
 
 #include <Eigen/Geometry>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -264,6 +265,15 @@ struct JointInfo
   std::vector<MimicConstraintInfo> mimicConstraints;
   // Pointer to the weld joint equality constraint in the spec
   mjsEquality* weldConstraintSpec{nullptr};
+  // Per-DOF joint velocity limits (rad/s or m/s), enforced by clamping
+  // velocity commands in JointFeatures::SetJointVelocityCommand.
+  struct VelocityLimit
+  {
+    double min{-std::numeric_limits<double>::infinity()};
+    double max{std::numeric_limits<double>::infinity()};
+    bool invalidRangeWarned{false};
+  };
+  std::vector<VelocityLimit> velocityLimits;
 };
 
 

@@ -18,7 +18,7 @@ endif()
 message(STATUS "Using nm: ${NM_PATH}")
 
 # Run 'nm -g' to list only global (external) symbols.
-# If tinyxml2 was correctly hidden by the version script, its symbols should not appear here.
+# If tinyxml2 was correctly hidden by MuJoCo's version script, its symbols should not appear here.
 execute_process(
     COMMAND ${NM_PATH} -g ${LIB_PATH}
     OUTPUT_VARIABLE NM_OUTPUT

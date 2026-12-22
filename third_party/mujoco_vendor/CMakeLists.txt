@@ -16,37 +16,24 @@ else()
     set(MUJOCO_BYPRODUCTS "${MUJOCO_SHARED_FILE}")
 endif()
 
-# MuJoCo fetches its own tinyxml2 dependency which can clash with the system
-# tinyxml2 used by sdformat on Linux (flat namespace). To prevent symbol
-# collisions, we use a version script on Linux to only export MuJoCo's public
-# API symbols. macOS (two-level namespace) and Windows (isolated DLL exports)
-# do not need this.
-set(MUJOCO_LINK_FLAGS "")
-if(UNIX AND NOT APPLE)
-    set(MUJOCO_LINK_FLAGS "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/mujoco.map")
-endif()
-
-set(MUJOCO_EXTRA_CMAKE_ARGS "")
-if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
-  list(APPEND MUJOCO_EXTRA_CMAKE_ARGS
-    -DCMAKE_C_FLAGS=-Wno-error=discarded-qualifiers
-    -DCMAKE_CXX_FLAGS=-Wno-error=discarded-qualifiers
-  )
-endif()
+# MuJoCo fetches its own tinyxml2, which could clash with the system tinyxml2
+# used by sdformat on Linux. Since 4.0.0, MuJoCo builds with hidden visibility
+# and links libmujoco.so with its own version script (mj* only), so tinyxml2
+# stays hidden without a gz-side script; test_mujoco_symbols below checks it.
 
 ExternalProject_Add(
   mujoco_ext
   GIT_REPOSITORY https://github.com/google-deepmind/mujoco
-  GIT_TAG b85fdca54f0e0038b804af146a0b4e94199e00d0 # 3.11.0
+  GIT_TAG 86d5b4407bb22242dfed458c1be8d7e0997ed492 # 4.1.0
   INSTALL_DIR    "${MUJOCO_INSTALL_DIR}"
   BUILD_BYPRODUCTS ${MUJOCO_BYPRODUCTS} # Needed for Ninja
   LOG_BUILD ON
-  # MuJoCo 3.11.0's cmake/FindOrFetch.cmake emits "Ignored CHECK_PASS without
-  # CHECK_START" for every fetched dependency. A bug in Mujoco code.
-  # The check-stack warning is emitted unconditionally, so -Wno-dev below
-  # does not silence it. Workaround: log the configure step to a file instead;
-  # combined with LOG_OUTPUT_ON_FAILURE the full output is still printed if it
-  # fails.
+  # MuJoCo's cmake/FindOrFetch.cmake fetches each dependency with git init +
+  # fetch, which prints several "hint: Using 'master' as the name for the
+  # initial branch" blocks on hosts without init.defaultBranch (e.g. CI).
+  # Log the configure step to a file to keep that out of the gz-physics
+  # output; with LOG_OUTPUT_ON_FAILURE the full log is still printed on
+  # failure.
   LOG_CONFIGURE ON
   LOG_OUTPUT_ON_FAILURE ON
   UPDATE_DISCONNECTED ON # Avoids configure/build steps everytime gz-physics built
@@ -55,13 +42,11 @@ ExternalProject_Add(
     -DCMAKE_INSTALL_PREFIX=<INSTALL_DIR>
     -DCMAKE_INSTALL_LIBDIR=${CMAKE_INSTALL_LIBDIR}
     -DBUILD_SHARED_LIBS=ON
-    -DCMAKE_SHARED_LINKER_FLAGS=${MUJOCO_LINK_FLAGS}
     -DMUJOCO_BUILD_EXAMPLES=OFF
     -DMUJOCO_BUILD_TESTS=OFF
     -DMUJOCO_BUILD_SIMULATE=OFF
     -DMUJOCO_TEST_PYTHON_UTIL=OFF
     -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
-    ${MUJOCO_EXTRA_CMAKE_ARGS}
 )
 
 # Create the IMPORTED target for gz-physics to link against
