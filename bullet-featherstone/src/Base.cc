@@ -396,13 +396,23 @@ void Base::RemoveFixedConstraint(std::size_t _jointID, JointInfo *_jointInfo)
     _jointInfo->fixedConstraint.reset();
     _jointInfo->fixedConstraint = nullptr;
 
-    // Contacts cached while the links rotated together may still have
-    // their original world-space normals. Rebuild them on the next step.
-    if (linkInfo->collider && linkInfo->collider->getBroadphaseHandle())
+    // Work around an upstream Bullet bug: contacts cached while the models
+    // rotated together may still have their original world-space normals, see
+    // https://github.com/bulletphysics/bullet3/issues/4839
+    // Clean the cached pairs of all links of the child's multibody, including
+    // links of nested models, so that contacts are rebuilt on the next step.
+    // Go through the links map because the collider pointers in the multibody
+    // may be dangling if this is called while the model is being removed.
+    for (const auto &[linkID, link] : this->links)
     {
-      world->world->getPairCache()->cleanProxyFromPairs(
-          linkInfo->collider->getBroadphaseHandle(),
-          world->world->getDispatcher());
+      if (link->collider &&
+          link->collider->m_multiBody == modelInfo->body.get() &&
+          link->collider->getBroadphaseHandle())
+      {
+        world->world->getPairCache()->cleanProxyFromPairs(
+            link->collider->getBroadphaseHandle(),
+            world->world->getDispatcher());
+      }
     }
 
     modelInfo->body->wakeUp();
