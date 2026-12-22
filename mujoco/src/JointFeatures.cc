@@ -600,10 +600,79 @@ void JointFeatures::SetJointVelocityCommand(
     return;
   }
 
+  double velocity = _value;
+  if (_dof < jointInfo->velocityLimits.size())
+  {
+    auto &limit = jointInfo->velocityLimits[_dof];
+    if (limit.min > limit.max)
+    {
+      if (!limit.invalidRangeWarned)
+      {
+        gzerr << "Minimum velocity limit [" << limit.min
+              << "] is greater than maximum velocity limit [" << limit.max
+              << "] on joint [" << jointInfo->name << " DOF " << _dof
+              << "]. The command will be ignored\n";
+        limit.invalidRangeWarned = true;
+      }
+      return;
+    }
+    velocity = std::clamp(_value, limit.min, limit.max);
+  }
+
   const int actuatorId = ctrlIndex + static_cast<int>(_dof);
   setActuatorMode(jointInfo->worldInfo->mjModelObj, actuatorId, true);
 
-  jointInfo->worldInfo->mjDataObj->ctrl[actuatorId] = _value;
+  jointInfo->worldInfo->mjDataObj->ctrl[actuatorId] = velocity;
+}
+
+/////////////////////////////////////////////////
+void JointFeatures::SetJointMinVelocity(
+    const Identity &_id, std::size_t _dof, double _value)
+{
+  this->SetJointVelocityLimit(_id, _dof, _value, true);
+}
+
+/////////////////////////////////////////////////
+void JointFeatures::SetJointMaxVelocity(
+    const Identity &_id, std::size_t _dof, double _value)
+{
+  this->SetJointVelocityLimit(_id, _dof, _value, false);
+}
+
+/////////////////////////////////////////////////
+void JointFeatures::SetJointVelocityLimit(
+    const Identity &_id, std::size_t _dof, double _value, bool _isMin)
+{
+  auto jointInfo = this->ReferenceInterface<JointInfo>(_id);
+  const char *bound = _isMin ? "minimum" : "maximum";
+  if (!jointInfo->joint)
+  {
+    gzerr << "Cannot set " << bound << " velocity on joint ["
+          << jointInfo->name << "] because it is a fixed joint.\n";
+    return;
+  }
+
+  if (!this->ValidateDofParam(_id, _dof))
+  {
+    return;
+  }
+
+  const bool isInvalidInf =
+      std::isinf(_value) && (_isMin ? _value > 0.0 : _value < 0.0);
+  if (std::isnan(_value) || isInvalidInf)
+  {
+    gzerr << "Invalid " << bound << " joint velocity value [" << _value
+          << "] commanded on joint [" << jointInfo->name << " DOF " << _dof
+          << "]. The command will be ignored\n";
+    return;
+  }
+
+  if (_dof < jointInfo->velocityLimits.size())
+  {
+    auto &limit = jointInfo->velocityLimits[_dof];
+    (_isMin ? limit.min : limit.max) = _value;
+    limit.invalidRangeWarned = false;
+  }
 }
 
 /////////////////////////////////////////////////
