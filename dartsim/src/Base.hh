@@ -86,12 +86,16 @@ struct LinkInfo
   /// \brief Cached pose from the previous physics step, used for performance
   /// optimization.
   std::optional<math::Pose3d> prevPose;
+  /// \brief Requested kinematic state, retained when the parent joint changes.
+  bool isKinematic = false;
 };
 
 struct JointInfo
 {
   dart::dynamics::JointPtr joint;
   dart::dynamics::SimpleFramePtr frame;
+  /// \brief Velocity commands expire after one step, unlike SetVelocity.
+  bool resetVelocityCommand = false;
 };
 
 struct ModelInfo
@@ -364,6 +368,12 @@ class Base : public Implements3d<FeatureList<Feature>>
     const std::size_t id = this->GetNextEntity();
     auto jointInfo = std::make_shared<JointInfo>();
     jointInfo->joint = _joint;
+    if (this->links.HasEntity(_joint->getChildBodyNode()))
+    {
+      auto linkInfo = this->links.at(_joint->getChildBodyNode());
+      if (linkInfo->isKinematic)
+        this->SetLinkKinematicMode(linkInfo.get(), true);
+    }
     this->joints.AddEntity(id, jointInfo, _joint, _modelID);
 
     dart::dynamics::SimpleFramePtr jointFrame =
@@ -528,6 +538,33 @@ class Base : public Implements3d<FeatureList<Feature>>
       return *modelProxy;
     }
     return this->models.at(_modelID);
+  }
+
+  /// \brief Apply kinematic mode to a link's current parent joint.
+  /// \param[in] _linkInfo Link whose state and actuator are updated.
+  /// \param[in] _kinematic Whether the link should be kinematic.
+  public: static void SetLinkKinematicMode(
+      LinkInfo *_linkInfo, bool _kinematic)
+  {
+    _linkInfo->isKinematic = _kinematic;
+    auto *joint = _linkInfo->link->getParentJoint();
+    joint->resetCommands();
+    joint->resetAccelerations();
+    if (!_kinematic)
+    {
+      joint->setActuatorType(dart::dynamics::Joint::FORCE);
+    }
+    else if (dynamic_cast<dart::dynamics::FreeJoint *>(joint))
+    {
+      joint->setActuatorType(dart::dynamics::Joint::ACCELERATION);
+    }
+    else
+    {
+      joint->setActuatorType(dart::dynamics::Joint::VELOCITY);
+      joint->setVelocities(Eigen::VectorXd::Zero(joint->getNumDofs()));
+    }
+    // DART does not invalidate this cache when the actuator type changes.
+    _linkInfo->link->dirtyArticulatedInertia();
   }
 
   /// \brief Helper function for setting gravity mode on a link

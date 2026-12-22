@@ -61,6 +61,24 @@ bool LinkFeatures::GetLinkGravityEnabled(const Identity &_id) const
   return this->GetLinkGravityMode(linkInfo);
 }
 
+/////////////////////////////////////////////////
+void LinkFeatures::SetLinkKinematic(const Identity &_id, bool _kinematic)
+{
+  GZ_PROFILE("LinkFeatures::SetLinkKinematic");
+  auto linkInfo = this->ReferenceInterface<LinkInfo>(_id);
+  if (linkInfo->isKinematic == _kinematic)
+    return;
+
+  this->SetLinkKinematicMode(linkInfo, _kinematic);
+}
+
+/////////////////////////////////////////////////
+bool LinkFeatures::GetLinkKinematic(const Identity &_id) const
+{
+  GZ_PROFILE("LinkFeatures::GetLinkKinematic");
+  return this->ReferenceInterface<LinkInfo>(_id)->isKinematic;
+}
+
 }
 }
 }

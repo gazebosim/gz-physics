@@ -16,6 +16,7 @@
 */
 
 #include <Eigen/Geometry>
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <sstream>
@@ -110,8 +111,79 @@ void SimulationFeatures::WorldForwardStep(
     }
   }
 
+  std::vector<std::pair<DartJoint *, Eigen::VectorXd>> velocityCommands;
+  for (std::size_t i = 0; i < world->getNumSkeletons(); ++i)
+  {
+    for (auto *joint : world->getSkeleton(i)->getJoints())
+    {
+      auto *child = joint->getChildBodyNode();
+      if (!this->links.HasEntity(child))
+        continue;
+
+      const auto linkInfo = this->links.at(child);
+      if (!linkInfo->isKinematic)
+        continue;
+
+      auto *freeJoint = dynamic_cast<dart::dynamics::FreeJoint *>(joint);
+      if (freeJoint &&
+          joint->getActuatorType() == dart::dynamics::Joint::ACCELERATION)
+      {
+        // Let DART convert zero classical acceleration to joint coordinates.
+        freeJoint->setAngularAcceleration(Eigen::Vector3d::Zero());
+        freeJoint->setLinearAcceleration(Eigen::Vector3d::Zero());
+        freeJoint->setCommands(freeJoint->getAccelerations());
+        continue;
+      }
+
+      if (joint->getActuatorType() != dart::dynamics::Joint::VELOCITY)
+        continue;
+
+      Eigen::VectorXd command = joint->getCommands();
+      if (this->joints.HasEntity(joint) &&
+          !this->joints.at(joint)->resetVelocityCommand)
+      {
+        velocityCommands.emplace_back(joint, command);
+      }
+
+      bool weldedToStatic = false;
+      for (const auto &welded : linkInfo->weldedNodes)
+      {
+        if (!welded.first->getSkeleton()->isMobile())
+        {
+          weldedToStatic = true;
+          break;
+        }
+      }
+
+      if (weldedToStatic)
+      {
+        command.setZero();
+      }
+      else
+      {
+        // Stop at position limits without losing the requested velocity.
+        for (std::size_t dof = 0; dof < joint->getNumDofs(); ++dof)
+        {
+          const double position = joint->getPosition(dof);
+          const double minVelocity = std::min(0.0,
+              (joint->getPositionLowerLimit(dof) - position) /
+              world->getTimeStep());
+          const double maxVelocity = std::max(0.0,
+              (joint->getPositionUpperLimit(dof) - position) /
+              world->getTimeStep());
+          command[dof] = std::clamp(command[dof], minVelocity, maxVelocity);
+        }
+      }
+      joint->setCommands(command);
+    }
+  }
+
   // TODO(MXG): Parse input
   world->step();
+
+  // World::step clears commands, but kinematic joint velocities must persist.
+  for (const auto &[joint, command] : velocityCommands)
+    joint->setCommands(command);
 
   for (auto &[ignore, modelInfo] : this->models.idToObject)
   {

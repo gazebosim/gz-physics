@@ -128,7 +128,13 @@ void JointFeatures::SetJointVelocity(
            << "]. The value will be ignored\n";
     return;
   }
-  joint->setVelocity(_dof, _value);
+  if (joint->getActuatorType() == dart::dynamics::Joint::VELOCITY)
+  {
+    this->ReferenceInterface<JointInfo>(_id)->resetVelocityCommand = false;
+    joint->setCommand(_dof, _value);
+  }
+  else
+    joint->setVelocity(_dof, _value);
 }
 
 /////////////////////////////////////////////////
@@ -161,6 +167,9 @@ void JointFeatures::SetJointForce(
 {
   GZ_PROFILE("JointFeatures::SetJointForce");
   auto joint = this->ReferenceInterface<JointInfo>(_id)->joint;
+
+  if (joint->isKinematic())
+    return;
 
   if (!this->ValidateDofParam(_id, _dof))
   {
@@ -200,12 +209,18 @@ void JointFeatures::SetJointVelocityCommand(
            << "]. The command will be ignored\n";
     return;
   }
-  if (joint->getActuatorType() != dart::dynamics::Joint::SERVO)
+  if (joint->isKinematic())
+  {
+    joint->setActuatorType(dart::dynamics::Joint::VELOCITY);
+    this->ReferenceInterface<JointInfo>(_id)->resetVelocityCommand = true;
+  }
+  else if (joint->getActuatorType() != dart::dynamics::Joint::SERVO)
   {
     joint->setActuatorType(dart::dynamics::Joint::SERVO);
   }
   // warn about bug https://github.com/dartsim/dart/issues/1583
-  if ((joint->getPositionLowerLimit(_dof) > -1e16 ||
+  if (joint->getActuatorType() == dart::dynamics::Joint::SERVO &&
+      (joint->getPositionLowerLimit(_dof) > -1e16 ||
        joint->getPositionUpperLimit(_dof) < 1e16 ) &&
       (!std::isfinite(joint->getForceUpperLimit(_dof)) ||
        !std::isfinite(joint->getForceLowerLimit(_dof))))
@@ -598,6 +613,8 @@ void JointFeatures::DetachJoint(const Identity &_jointId)
   freeJoint->setSpatialVelocity(spatialVelocity,
           dart::dynamics::Frame::World(),
           dart::dynamics::Frame::World());
+  if (childLinkInfo->isKinematic)
+    this->SetLinkKinematicMode(childLinkInfo, true);
 }
 
 /////////////////////////////////////////////////
