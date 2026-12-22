@@ -1,5 +1,22 @@
 ## Gazebo Physics 9.x
 
+### Gazebo Physics 9.6.2 (2026-12-22)
+
+1. bullet-featherstone: remove detachable joints with their models
+    * [Pull request #1201](https://github.com/gazebosim/gz-physics/pull/1201)
+
+1. [bullet-featherstone] Workaround off by one error in reaction forces zeroing
+    * [Pull request #1212](https://github.com/gazebosim/gz-physics/pull/1212)
+
+1. dartsim: return nullptr from GetWorld for unknown worlds
+    * [Pull request #1187](https://github.com/gazebosim/gz-physics/pull/1187)
+
+1. [bazel] Update presubmit
+    * [Pull request #1195](https://github.com/gazebosim/gz-physics/pull/1195)
+
+1. bullet-featherstone: Combine contact damping using harmonic mean
+    * [Pull request #1181](https://github.com/gazebosim/gz-physics/pull/1181)
+
 ### Gazebo Physics 9.6.1 (2026-11-04)
 
 1. Read sdf kp / kd for bullet-featherstone
