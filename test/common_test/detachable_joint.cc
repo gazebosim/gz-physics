@@ -292,6 +292,8 @@ static std::string removeModelWorld(const std::string &_staticModel,
 
 struct DetachableJointContactFeatures : gz::physics::FeatureList<
     DetachableJointRemoveModelFeatureList,
+    gz::physics::FindFreeGroupFeature,
+    gz::physics::SetFreeGroupWorldPose,
     gz::physics::GetContactsFromLastStepFeature,
     gz::physics::GetNestedModelFromModel
 > {};
