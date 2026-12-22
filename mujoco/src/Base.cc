@@ -17,6 +17,8 @@
 
 #include "Base.hh"
 
+#include <cstring>
+
 #include <gz/common/Console.hh>
 #include <gz/physics/Implements.hh>
 #include <sdf/Types.hh>
