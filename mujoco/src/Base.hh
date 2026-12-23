@@ -353,8 +353,8 @@ struct WorldInfo
   bool specDirty{true};
 
   /// \brief Joint velocities before the last step, then the change in them
-  /// over the step divided by the step size. Kept here so that the buffer is
-  /// not allocated every step.
+  /// over the step divided by the step size, which GetJointAcceleration
+  /// reports. Kept here so that the buffer is not allocated every step.
   std::vector<mjtNum> qaccStep{};
 
   std::string name{};

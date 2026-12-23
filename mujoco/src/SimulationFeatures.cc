@@ -108,7 +108,8 @@ void SimulationFeatures::WorldForwardStep(const Identity &_worldID,
   // implicit integrators (implicitfast is the default) and Euler with damping
   // advance qvel with an acceleration they keep to themselves, while qacc
   // keeps the explicit one, which for a velocity servo is many times larger.
-  // qacc is swapped back afterwards, so GetJointAcceleration is unchanged.
+  // qacc is swapped back afterwards, and qaccStep keeps the accelerations of
+  // the step, which GetJointAcceleration reports.
   for (int i = 0; i < m->nv; ++i)
     qaccStep[i] = (d->qvel[i] - qaccStep[i]) / stepSize;
   std::swap_ranges(qaccStep.begin(), qaccStep.end(), d->qacc);

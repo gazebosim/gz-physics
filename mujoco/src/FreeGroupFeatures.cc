@@ -142,6 +142,9 @@ void FreeGroupFeatures::SetFreeGroupWorldAngularVelocity(
   mju_copy3(&d->qvel[qveladr] + 3, _angularVelocity.data());
   // Only qvel changed, so just cvel needs to be refreshed.
   mj_comVel(m, d);
+  // The state changed, so the accelerations of the last step no longer apply.
+  // cacc stays invalid until the next step, as it is before the first one.
+  d->flg_rnepost = 0;
 }
 
 /////////////////////////////////////////////////
@@ -163,6 +166,9 @@ void FreeGroupFeatures::SetFreeGroupWorldLinearVelocity(
   mju_copy3(&d->qvel[qveladr], _linearVelocity.data());
   // Only qvel changed, so just cvel needs to be refreshed.
   mj_comVel(m, d);
+  // The state changed, so the accelerations of the last step no longer apply.
+  // cacc stays invalid until the next step, as it is before the first one.
+  d->flg_rnepost = 0;
 }
 
 /////////////////////////////////////////////////
@@ -251,6 +257,9 @@ void FreeGroupFeatures::SetFreeGroupWorldPose(
   mj_kinematics(m, d);
   mj_comPos(m, d);
   mj_comVel(m, d);
+  // The state changed, so the accelerations of the last step no longer apply.
+  // cacc stays invalid until the next step, as it is before the first one.
+  d->flg_rnepost = 0;
 }
 }  // namespace mujoco
 }  // namespace physics

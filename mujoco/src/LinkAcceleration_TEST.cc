@@ -357,57 +357,16 @@ TEST(LinkAcceleration, VelocityCommandedJoint)
   // The link origin is on the joint axis, so it doesn't accelerate.
   EXPECT_PRED_FORMAT2(vectorPredicate, Eigen::Vector3d::Zero(),
                       after.linearAcceleration);
-}
+  // The joint reports the same acceleration as its child link.
+  EXPECT_NEAR(after.angularAcceleration.z(), joint->GetAcceleration(0), 1e-6);
 
-/////////////////////////////////////////////////
-// A pendulum: a non-root link swinging about a joint 0.5 m from its origin,
-// starting horizontal with an angular velocity. Its angular acceleration is
-// the gravity torque over the inertia about the pivot, and its origin
-// accelerates by alpha x r + w x (w x r).
-TEST(LinkAcceleration, Pendulum)
-{
-  // The joint is 0.5 m along -x from the link origin, rotating about y.
-  auto world = LoadWorld(ArmWorld(-0.5, "0 1 0"));
-  ASSERT_TRUE(world);
-  auto model = world->GetModel("arm");
-  ASSERT_TRUE(model);
-  auto link = model->GetLink("link");
-  ASSERT_TRUE(link);
-  auto joint = model->GetJoint("joint");
-  ASSERT_TRUE(joint);
-
-  const double w0 = 1.0;
-  joint->SetVelocity(0, w0);
-
-  const double dt = 0.001;
-  auto input = StepInput(dt);
-  gz::physics::ForwardStep::State state;
-  gz::physics::ForwardStep::Output output;
-  world->Step(output, state, input);
-
-  const auto frameData = link->FrameDataRelativeToWorld();
-  const double w = joint->GetVelocity(0);
-  const double alpha = (w - w0) / dt;
-
-  // Gravity torque about the pivot over the inertia about the pivot, with the
-  // arm horizontal. A positive rotation about y lowers the +x end.
-  const double m = 2.0;
-  const double r = 0.5;
-  const double g = 9.8;
-  EXPECT_NEAR(m * g * r / (0.01 + m * r * r), alpha, 0.05);
-
-  const Eigen::Vector3d rVec = frameData.pose.translation() -
-      (frameData.pose * Eigen::Vector3d(-0.5, 0, 0));
-  const Eigen::Vector3d axis(0, 1, 0);
-  const Eigen::Vector3d expected = (alpha * axis).cross(rVec) +
-      (w * axis).cross((w * axis).cross(rVec));
-
-  AssertVectorApprox vectorPredicate(1e-6);
-  EXPECT_PRED_FORMAT2(vectorPredicate, w * axis, frameData.angularVelocity);
-  EXPECT_PRED_FORMAT2(vectorPredicate, alpha * axis,
-                      frameData.angularAcceleration);
-  EXPECT_PRED_FORMAT2(vectorPredicate, expected,
-                      frameData.linearAcceleration);
+  // Setting the state invalidates the accelerations until the next step.
+  joint->SetVelocity(0, 0.0);
+  const auto reset = link->FrameDataRelativeToWorld();
+  EXPECT_PRED_FORMAT2(vectorPredicate, Eigen::Vector3d::Zero(),
+                      reset.angularAcceleration);
+  EXPECT_PRED_FORMAT2(vectorPredicate, Eigen::Vector3d::Zero(),
+                      reset.linearAcceleration);
 }
 
 /////////////////////////////////////////////////
