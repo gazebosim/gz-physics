@@ -33,7 +33,11 @@
 #include <gz/physics/RequestEngine.hh>
 #include <gz/physics/sdf/ConstructWorld.hh>
 
+#include <sdf/Collision.hh>
+#include <sdf/Link.hh>
+#include <sdf/Model.hh>
 #include <sdf/Root.hh>
+#include <sdf/World.hh>
 
 // ---------------------------------------------------------------------------
 // Feature list
@@ -67,6 +71,16 @@ using ModelGravityStaticFeaturesList = gz::physics::FeatureList<
 using ModelCollisionFeaturesList = gz::physics::FeatureList<
   ModelBaseFeaturesList,
   gz::physics::ModelCollisionEnabled
+>;
+
+using EntityIndexFeaturesList = gz::physics::FeatureList<
+  gz::physics::GetEngineInfo,
+  gz::physics::GetWorldFromEngine,
+  gz::physics::GetModelFromWorld,
+  gz::physics::GetLinkFromModel,
+  gz::physics::GetJointFromModel,
+  gz::physics::GetShapeFromLink,
+  gz::physics::sdf::ConstructSdfWorld
 >;
 
 // ---------------------------------------------------------------------------
@@ -103,6 +117,7 @@ template <typename T> class ModelGravityStaticTest
     : public ModelFeaturesTest<T> {};
 template <typename T> class ModelCollisionTest
     : public ModelFeaturesTest<T> {};
+template <typename T> class EntityIndexTest : public ModelFeaturesTest<T> {};
 
 // ---------------------------------------------------------------------------
 // Helper: load a world from an SDF file using the given engine.
@@ -160,6 +175,9 @@ TYPED_TEST_SUITE(ModelGravityStaticTest, ModelGravityStaticTestTypes);
 
 using ModelCollisionTestTypes = ::testing::Types<ModelCollisionFeaturesList>;
 TYPED_TEST_SUITE(ModelCollisionTest, ModelCollisionTestTypes);
+
+using EntityIndexTestTypes = ::testing::Types<EntityIndexFeaturesList>;
+TYPED_TEST_SUITE(EntityIndexTest, EntityIndexTestTypes);
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -871,6 +889,78 @@ TYPED_TEST(ModelCollisionTest, ModelCollisionDisabledPassThrough)
     // (z=0), which would be impossible if collisions were active.
     EXPECT_LT(afterZ, 0.0);
     EXPECT_LT(afterZ, initialZ);
+  }
+}
+
+//////////////////////////////////////////////////
+// GetIndex() returns the position of an entity within its parent, so the
+// parent lookup by that index returns the same entity.
+TYPED_TEST(EntityIndexTest, IndexWithinParent)
+{
+  for (const std::string &name : this->pluginNames)
+  {
+    gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
+
+    auto engine =
+        gz::physics::RequestEngine3d<EntityIndexFeaturesList>::From(plugin);
+    ASSERT_NE(nullptr, engine);
+
+    auto world = LoadWorld<EntityIndexFeaturesList>(
+        engine, common_test::worlds::kMimicFastSlowPendulumsWorld);
+    ASSERT_NE(nullptr, world);
+    EXPECT_EQ(0u, world->GetIndex());
+
+    // Shapes are looked up by their SDF collision name, so the expected index
+    // is the collision's position within its link in the SDF file.
+    sdf::Root root;
+    ASSERT_TRUE(
+        root.Load(common_test::worlds::kMimicFastSlowPendulumsWorld).empty());
+    const sdf::World *sdfWorld = root.WorldByIndex(0);
+    ASSERT_NE(nullptr, sdfWorld);
+    ASSERT_EQ(sdfWorld->ModelCount(), world->GetModelCount());
+    EXPECT_EQ(world, engine->GetWorld(world->GetIndex()));
+
+    std::size_t links = 0;
+    std::size_t joints = 0;
+    std::size_t shapes = 0;
+    ASSERT_GT(world->GetModelCount(), 1u);
+    for (std::size_t m = 0; m < world->GetModelCount(); ++m)
+    {
+      auto model = world->GetModel(m);
+      ASSERT_NE(nullptr, model);
+      EXPECT_EQ(m, model->GetIndex()) << model->GetName();
+      const sdf::Model *sdfModel = sdfWorld->ModelByIndex(m);
+      ASSERT_NE(nullptr, sdfModel);
+
+      for (std::size_t l = 0; l < model->GetLinkCount(); ++l, ++links)
+      {
+        auto link = model->GetLink(l);
+        ASSERT_NE(nullptr, link);
+        EXPECT_EQ(l, link->GetIndex()) << link->GetName();
+
+        const sdf::Link *sdfLink = sdfModel->LinkByName(link->GetName());
+        ASSERT_NE(nullptr, sdfLink) << link->GetName();
+        ASSERT_EQ(sdfLink->CollisionCount(), link->GetShapeCount());
+        for (std::size_t s = 0; s < sdfLink->CollisionCount(); ++s, ++shapes)
+        {
+          const std::string &shapeName = sdfLink->CollisionByIndex(s)->Name();
+          auto shape = link->GetShape(shapeName);
+          ASSERT_NE(nullptr, shape) << shapeName;
+          EXPECT_EQ(s, shape->GetIndex()) << shapeName;
+        }
+      }
+
+      for (std::size_t j = 0; j < model->GetJointCount(); ++j, ++joints)
+      {
+        auto joint = model->GetJoint(j);
+        ASSERT_NE(nullptr, joint);
+        EXPECT_EQ(j, joint->GetIndex()) << joint->GetName();
+      }
+    }
+    // The world has several of each, so indexes and entity IDs differ.
+    EXPECT_GT(links, 1u);
+    EXPECT_GT(joints, 1u);
+    EXPECT_GT(shapes, 1u);
   }
 }
 
