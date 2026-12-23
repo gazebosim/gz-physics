@@ -19,8 +19,6 @@
 #define GZ_PHYSICS_DETAIL_REQUESTFEATURES_HH_
 
 #include <memory>
-#include <set>
-#include <string>
 #include <utility>
 
 #include <gz/physics/RequestFeatures.hh>
@@ -67,28 +65,6 @@ namespace gz
       return EntityPtr<EntityT<PolicyT, FeatureListT>>(
             std::make_shared<ToPluginType>(std::move(toPlugin)),
             _from.entity->identity);
-    }
-
-    /////////////////////////////////////////////////
-    template <typename FeatureListT>
-    template <
-        typename PolicyT,
-        typename FromFeatureList,
-        template <typename, typename> class EntityT>
-    std::set<std::string> RequestFeatures<FeatureListT>::MissingFeatureNames(
-        const EntityPtr<EntityT<PolicyT, FromFeatureList>> &_entity)
-    {
-      std::set<std::string> names;
-      if (!_entity.entity || !_entity.entity->pimpl)
-      {
-        detail::InspectFeatures<PolicyT, FeatureListT>::MissingNames(
-              plugin::PluginPtr(), names);
-        return names;
-      }
-
-      detail::InspectFeatures<PolicyT, FeatureListT>::MissingNames(
-            *_entity.entity->pimpl, names);
-      return names;
     }
   }
 }
