@@ -129,6 +129,15 @@ Identity EntityManagementFeatures::GetModel(
 Identity EntityManagementFeatures::GetModel(
   const Identity &_worldID, const std::string &_modelName) const
 {
+  // A "::"-scoped name refers to a nested model. Resolve its parent first.
+  const auto pos = _modelName.rfind("::");
+  if (pos != std::string::npos)
+  {
+    const auto parentID = this->GetModel(_worldID, _modelName.substr(0, pos));
+    if (!parentID)
+      return this->GenerateInvalidId();
+    return this->GetNestedModel(parentID, _modelName.substr(pos + 2));
+  }
   auto worldInfo = this->ReferenceInterface<WorldInfo>(_worldID);
   if (worldInfo != nullptr)
   {

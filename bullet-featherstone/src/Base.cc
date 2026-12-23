@@ -25,6 +25,7 @@
 #include <gz/math/Quaternion.hh>
 #include <gz/math/Vector3.hh>
 
+#include <unordered_set>
 #include <utility>
 
 namespace
@@ -306,6 +307,143 @@ const Eigen::Vector3d &GzMultiBody::GetBaseLinkFrameLinearVelocity() const
 const Eigen::Vector3d &GzMultiBody::GetBaseLinkFrameAngularVelocity() const
 {
   return this->baseLinkFrameAngVel;
+}
+
+/////////////////////////////////////////////////
+void updateColliderFlagsRecursive(std::size_t _linkID,
+  const std::unordered_map<std::size_t, std::shared_ptr<JointInfo>> &_joints,
+  const std::unordered_map<std::size_t, std::shared_ptr<LinkInfo>> &_links,
+  std::function<void(LinkInfo *)> _updateColliderCb)
+{
+  GZ_PROFILE("bullet_featherstone::updateColliderFlagsRecursive");
+  btMultiBodyFixedConstraint *fixedConstraint = nullptr;
+  std::size_t childLinkID = 0u;
+  for (const auto &joint : _joints)
+  {
+    if (!joint.second->fixedConstraint)
+      continue;
+    if (!joint.second->parentLinkID.has_value() ||
+        joint.second->parentLinkID.value() != _linkID)
+      continue;
+
+    fixedConstraint =  joint.second->fixedConstraint.get();
+    childLinkID = std::size_t(joint.second->childLinkID);
+  }
+
+  if (!fixedConstraint)
+    return;
+
+  auto childInfo = _links.at(childLinkID);
+  _updateColliderCb(childInfo.get());
+
+  updateColliderFlagsRecursive(childLinkID, _joints, _links, _updateColliderCb);
+}
+
+/////////////////////////////////////////////////
+void Base::RemoveFixedConstraint(std::size_t _jointID, JointInfo *_jointInfo)
+{
+  auto *modelInfo = this->ReferenceInterface<ModelInfo>(_jointInfo->model);
+  ModelInfo *parentModelInfo = nullptr;
+  std::shared_ptr<LinkInfo> parentLinkInfo;
+  if (_jointInfo->parentLinkID.has_value())
+  {
+    // The parent link may be gone already, e.g. if its model was removed
+    auto parentLinkIt = this->links.find(_jointInfo->parentLinkID.value());
+    if (parentLinkIt != this->links.end())
+    {
+      parentLinkInfo = parentLinkIt->second;
+      parentModelInfo =
+          this->ReferenceInterface<ModelInfo>(parentLinkInfo->model);
+    }
+  }
+
+  // Stop tracking the constraint in both models, so that repeated attach and
+  // detach cycles do not leave stale joint IDs behind
+  if (modelInfo)
+    modelInfo->external_constraints.erase(_jointID);
+  if (parentModelInfo)
+    parentModelInfo->external_constraints.erase(_jointID);
+
+  if (!_jointInfo->fixedConstraint)
+    return;
+
+  // Make links dynamic again as they were originally not static
+  // This is done by reverting any collision flag changes
+  // made in AttachJoint
+  auto *linkInfo = this->ReferenceInterface<LinkInfo>(_jointInfo->childLinkID);
+  if (parentLinkInfo)
+  {
+    btMultiBodyLinkCollider *parentCollider = parentLinkInfo->collider.get();
+    btMultiBodyLinkCollider *childCollider = linkInfo->collider.get();
+    if (parentCollider && childCollider)
+    {
+      parentCollider->setIgnoreCollisionCheck(childCollider, false);
+      childCollider->setIgnoreCollisionCheck(parentCollider, false);
+      // Recursively make child colliders dynamic if they were originally
+      // not static
+      if (!linkInfo->isStaticOrFixed && isColliderStatic(linkInfo))
+      {
+        makeColliderDynamic(linkInfo);
+        updateColliderFlagsRecursive(std::size_t(_jointInfo->childLinkID),
+            this->joints, this->links, makeColliderDynamic);
+      }
+    }
+  }
+
+  if (modelInfo)
+  {
+    auto *world = this->ReferenceInterface<WorldInfo>(modelInfo->world);
+    world->world->removeMultiBodyConstraint(_jointInfo->fixedConstraint.get());
+    _jointInfo->fixedConstraint.reset();
+    _jointInfo->fixedConstraint = nullptr;
+
+    // Work around an upstream Bullet bug: contacts cached while the models
+    // rotated together may still have their original world-space normals, see
+    // https://github.com/bulletphysics/bullet3/issues/4839
+    // Clean the cached pairs of everything that moved with the child, so that
+    // contacts are rebuilt on the next step: all links of the child's
+    // multibody, including links of nested models, and of the multibodies that
+    // are still connected to it through other fixed constraints.
+    std::unordered_set<const btMultiBody *> bodies{modelInfo->body.get()};
+    for (bool added = true; added;)
+    {
+      added = false;
+      for (const auto &[jointID, joint] : this->joints)
+      {
+        if (!joint->fixedConstraint)
+          continue;
+        const btMultiBody *bodyA = joint->fixedConstraint->getMultiBodyA();
+        const btMultiBody *bodyB = joint->fixedConstraint->getMultiBodyB();
+        const bool hasA = bodies.count(bodyA) != 0;
+        const bool hasB = bodies.count(bodyB) != 0;
+        if (hasA != hasB)
+        {
+          bodies.insert(hasA ? bodyB : bodyA);
+          added = true;
+        }
+      }
+    }
+
+    // Go through the links map because the collider pointers in the multibody
+    // may be dangling if this is called while the model is being removed.
+    for (const auto &[linkID, link] : this->links)
+    {
+      if (link->collider &&
+          bodies.count(link->collider->m_multiBody) &&
+          link->collider->getBroadphaseHandle())
+      {
+        world->world->getPairCache()->cleanProxyFromPairs(
+            link->collider->getBroadphaseHandle(),
+            world->world->getDispatcher());
+      }
+    }
+
+    modelInfo->body->wakeUp();
+    // The parent may have been held by the child, e.g. if the child is
+    // static, so wake it up too
+    if (parentModelInfo && parentModelInfo->body)
+      parentModelInfo->body->wakeUp();
+  }
 }
 
 }  // namespace bullet_featherstone

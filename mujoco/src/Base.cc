@@ -17,6 +17,8 @@
 
 #include "Base.hh"
 
+#include <cstring>
+
 #include <gz/common/Console.hh>
 #include <gz/physics/Implements.hh>
 #include <sdf/Types.hh>
@@ -94,17 +96,6 @@ void resolveJointIndices(WorldInfo &_worldInfo)
       auto &jointInfo = joint.second;
       if (!jointInfo->joint)
       {
-        // Fixed joint
-        // Resolve weld constraint compiled ID
-        jointInfo->weldEqIndex = std::nullopt;
-        if (jointInfo->weldConstraintSpec)
-        {
-          int eqId = mjs_getId(jointInfo->weldConstraintSpec->element);
-          if (eqId >= 0 && eqId < m->neq)
-          {
-            jointInfo->weldEqIndex = eqId;
-          }
-        }
         continue;
       }
       // Reset in case we encounter errors
@@ -138,31 +129,6 @@ void resolveJointIndices(WorldInfo &_worldInfo)
         continue;
       }
       jointInfo->nv_index = qvelAddr;
-
-      // Resolve screw constraint compiled ID
-      jointInfo->screwEqIndex = std::nullopt;
-      if (jointInfo->screwConstraintSpec)
-      {
-        int eqId = mjs_getId(jointInfo->screwConstraintSpec->element);
-        if (eqId >= 0 && eqId < m->neq)
-        {
-          jointInfo->screwEqIndex = eqId;
-        }
-      }
-
-      // Resolve mimic constraints compiled IDs
-      for (auto &constraint : jointInfo->mimicConstraints)
-      {
-        int eqId = mjs_getId(constraint.spec->element);
-        if (eqId >= 0 && eqId < m->neq)
-        {
-          constraint.eqId = eqId;
-        }
-        else
-        {
-          constraint.eqId = -1;
-        }
-      }
     }
   }
 }
@@ -248,6 +214,17 @@ bool Base::RecompileSpec(WorldInfo &_worldInfo) const
   }
 
   resolveJointIndices(_worldInfo);
+
+  // Since MuJoCo 3.14, mj_recompile preserves mjData::eq_active rather than
+  // copying from mjModel::eq_active0. Sync from the recompiled model so that
+  // spec-level equality activations/deactivations always take effect.
+  if (_worldInfo.mjModelObj->neq > 0)
+  {
+    std::memcpy(_worldInfo.mjDataObj->eq_active,
+                _worldInfo.mjModelObj->eq_active0,
+                static_cast<std::size_t>(_worldInfo.mjModelObj->neq) *
+                    sizeof(mjtByte));
+  }
 
   _worldInfo.UpdateWeldExclusions();
 

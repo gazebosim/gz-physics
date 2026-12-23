@@ -37,6 +37,7 @@
 #include <Eigen/Geometry>
 
 #include <algorithm>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -201,6 +202,8 @@ struct ModelInfo
   std::shared_ptr<GzMultiBody> body;
 
   bool isNestedModel = false;
+  /// \brief ID of the parent model of a nested model.
+  std::optional<Identity> parentModelId;
 
   std::vector<std::size_t> linkEntityIds;
   std::vector<std::size_t> jointEntityIds;
@@ -632,6 +635,15 @@ inline void makeColliderDynamic(LinkInfo *_linkInfo)
 }
 
 /////////////////////////////////////////////////
+/// \brief Call _updateColliderCb on every link that is attached, directly or
+/// through other links, as the child of a fixed constraint whose parent is
+/// the link _linkID.
+void updateColliderFlagsRecursive(std::size_t _linkID,
+  const std::unordered_map<std::size_t, std::shared_ptr<JointInfo>> &_joints,
+  const std::unordered_map<std::size_t, std::shared_ptr<LinkInfo>> &_links,
+  std::function<void(LinkInfo *)> _updateColliderCb);
+
+/////////////////////////////////////////////////
 /// \brief Apply the broadphase filter of colliderFilterGroup and
 /// colliderFilterMask to the collider of a link and re-create its broadphase
 /// proxy if the filter changed. The broadphase applies the filter only when
@@ -762,6 +774,7 @@ class Base : public Implements3d<FeatureList<Feature>>
       std::move(_body));
 
     model->isNestedModel = true;
+    model->parentModelId.emplace(_parentID);
     this->models[id] = model;
     const auto parentModel = this->models.at(_parentID);
     parentModel->nestedModelEntityIds.push_back(id);
@@ -825,6 +838,15 @@ class Base : public Implements3d<FeatureList<Feature>>
     return this->GenerateIdentity(id, joint);
   }
 
+  /// \brief Remove the fixed constraint of a joint made by AttachFixedJoint
+  /// from the world and revert the collision changes made when attaching.
+  /// The joint ID is also erased from external_constraints of the parent and
+  /// child models. Only that is done if the joint has no fixed constraint.
+  /// \param[in] _jointID ID of the joint.
+  /// \param[in] _jointInfo The joint to remove the fixed constraint of.
+  public: void RemoveFixedConstraint(std::size_t _jointID,
+                                     JointInfo *_jointInfo);
+
   public: bool RemoveModelImpl(const Identity &_parentID,
                                const Identity &_modelID)
   {
@@ -885,6 +907,20 @@ class Base : public Implements3d<FeatureList<Feature>>
       }
     }
 
+
+    // Cleanup fixed constraints that attach this model to other models, e.g.
+    // the ones made by AttachFixedJoint. Iterate over a copy because the
+    // constraint is erased from the sets of both of its models.
+    const auto externalConstraints = model->external_constraints;
+    for (const auto jointID : externalConstraints)
+    {
+      auto jointIt = this->joints.find(jointID);
+      if (jointIt == this->joints.end())
+        continue;
+      this->RemoveFixedConstraint(jointID, jointIt->second.get());
+      this->joints.erase(jointIt);
+    }
+    model->external_constraints.clear();
 
     // Cleanup joints
     for (const auto jointID : model->jointEntityIds)

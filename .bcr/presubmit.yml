@@ -1,12 +1,10 @@
 matrix:
   platform:
-  - debian11
-  - ubuntu2204
-  - macos
+  - ubuntu2404
   - macos_arm64
   bazel:
+  - 9.x
   - 8.x
-  - 7.x
 tasks:
   verify_targets:
     name: Verify build targets
@@ -26,6 +24,8 @@ tasks:
     - '@gz-physics//bullet:libgz-physics-bullet-plugin.so'
     - '@gz-physics//bullet-featherstone'
     - '@gz-physics//bullet-featherstone:libgz-physics-bullet-featherstone-plugin.so'
+    - '@gz-physics//mujoco'
+    - '@gz-physics//mujoco:libgz-physics-mujoco-plugin.so'
     - '@gz-physics//tpe'
     - '@gz-physics//tpe:libgz-physics-tpe-plugin.so'
     - '@gz-physics//tpe:tpelib'
