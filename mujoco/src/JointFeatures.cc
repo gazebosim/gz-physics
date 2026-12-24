@@ -318,7 +318,13 @@ double JointFeatures::GetJointAcceleration(
   {
     return math::NAN_D;
   }
-  return jointInfo->worldInfo->mjDataObj->qacc[jointInfo->nv_index + _dof];
+  // After a step, qacc holds the acceleration the step integrated, the same
+  // one the links report (see WorldForwardStep). Before the first step, or
+  // after the state was set, it is not valid, so report zero, as the links do.
+  const auto *d = jointInfo->worldInfo->mjDataObj;
+  if (!d->flg_rnepost)
+    return 0.0;
+  return d->qacc[jointInfo->nv_index + _dof];
 }
 
 /////////////////////////////////////////////////
@@ -442,6 +448,9 @@ void JointFeatures::SetJointPosition(
   mj_kinematics(m, d);
   mj_comPos(m, d);
   mj_comVel(m, d);
+  // The state changed, so the accelerations of the last step no longer apply.
+  // cacc stays invalid until the next step, as it is before the first one.
+  d->flg_rnepost = 0;
 }
 
 /////////////////////////////////////////////////
@@ -491,6 +500,9 @@ void JointFeatures::SetJointVelocity(
   // cvel needs to be refreshed. The rest of mj_forward is recomputed by the
   // next mj_step.
   mj_comVel(jointInfo->worldInfo->mjModelObj, jointInfo->worldInfo->mjDataObj);
+  // The state changed, so the accelerations of the last step no longer apply.
+  // cacc stays invalid until the next step, as it is before the first one.
+  jointInfo->worldInfo->mjDataObj->flg_rnepost = 0;
 }
 
 /////////////////////////////////////////////////

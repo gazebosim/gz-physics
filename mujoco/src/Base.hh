@@ -351,6 +351,12 @@ struct WorldInfo
   mjModel *mjModelObj{nullptr};
   mjData *mjDataObj{nullptr};
   bool specDirty{true};
+
+  /// \brief Joint velocities before the last step, used to compute the
+  /// accelerations of the step. Kept here so that the buffer is not
+  /// allocated every step.
+  std::vector<mjtNum> prevQvel{};
+
   std::string name{};
   std::vector<std::shared_ptr<JointInfo>> joints{};
 
