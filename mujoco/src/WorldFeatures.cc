@@ -38,6 +38,11 @@ void WorldFeatures::SetWorldGravity(
   worldInfo->mjSpecObj->option.gravity[0] = _gravity[0];
   worldInfo->mjSpecObj->option.gravity[1] = _gravity[1];
   worldInfo->mjSpecObj->option.gravity[2] = _gravity[2];
+
+  // cacc is offset by the gravity of the last step, so the link accelerations
+  // are not valid until the next step.
+  if (worldInfo->mjDataObj)
+    worldInfo->mjDataObj->flg_rnepost = 0;
 }
 
 /////////////////////////////////////////////////

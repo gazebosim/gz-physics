@@ -66,8 +66,8 @@ void SimulationFeatures::WorldForwardStep(const Identity &_worldID,
 
   // The link accelerations are the change in velocity over the step, see
   // below, so keep the velocities from before the step.
-  auto &qaccStep = worldInfo->qaccStep;
-  qaccStep.assign(d->qvel, d->qvel + m->nv);
+  auto &prevQvel = worldInfo->prevQvel;
+  prevQvel.assign(d->qvel, d->qvel + m->nv);
 
   mj_step(m, d);
 
@@ -108,13 +108,11 @@ void SimulationFeatures::WorldForwardStep(const Identity &_worldID,
   // implicit integrators (implicitfast is the default) and Euler with damping
   // advance qvel with an acceleration they keep to themselves, while qacc
   // keeps the explicit one, which for a velocity servo is many times larger.
-  // qacc is swapped back afterwards, and qaccStep keeps the accelerations of
-  // the step, which GetJointAcceleration reports.
+  // mj_step has already copied qacc to qacc_warmstart, so it is overwritten
+  // here and GetJointAcceleration reports the same accelerations as the links.
   for (int i = 0; i < m->nv; ++i)
-    qaccStep[i] = (d->qvel[i] - qaccStep[i]) / stepSize;
-  std::swap_ranges(qaccStep.begin(), qaccStep.end(), d->qacc);
+    d->qacc[i] = (d->qvel[i] - prevQvel[i]) / stepSize;
   mj_rnePostConstraint(m, d);
-  std::swap_ranges(qaccStep.begin(), qaccStep.end(), d->qacc);
 
   // Clear joint control forces so that they are not applied in the next
   // timestep, which is the expected behavior in Gazebo.

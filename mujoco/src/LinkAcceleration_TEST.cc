@@ -18,6 +18,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <string>
 
@@ -29,11 +30,11 @@
 #include <gz/plugin/Loader.hh>
 #include <gz/physics/FeatureList.hh>
 #include <gz/physics/ForwardStep.hh>
-#include <gz/physics/FreeGroup.hh>
 #include <gz/physics/GetEntities.hh>
 #include <gz/physics/Joint.hh>
 #include <gz/physics/Link.hh>
 #include <gz/physics/RequestEngine.hh>
+#include <gz/physics/World.hh>
 #include <gz/physics/sdf/ConstructModel.hh>
 #include <gz/physics/sdf/ConstructWorld.hh>
 
@@ -44,16 +45,14 @@
 #include "Base.hh"
 
 struct TestFeatures : public gz::physics::FeatureList<
-    gz::physics::AddLinkExternalForceTorque,
-    gz::physics::FindFreeGroupFeature,
     gz::physics::ForwardStep,
     gz::physics::GetBasicJointState,
     gz::physics::GetJointFromModel,
     gz::physics::GetLinkFromModel,
     gz::physics::GetModelFromWorld,
     gz::physics::LinkFrameSemantics,
+    gz::physics::Gravity,
     gz::physics::SetBasicJointState,
-    gz::physics::SetFreeGroupWorldVelocity,
     gz::physics::SetJointVelocityCommandFeature,
     gz::physics::sdf::ConstructSdfWorld>
 {
@@ -129,149 +128,6 @@ LinkPtr GetBoxLink(const WorldPtr &_world)
 }
 
 /////////////////////////////////////////////////
-// Before the first step there are no solved accelerations, so the link
-// reports none, even under gravity.
-TEST(LinkAcceleration, ZeroBeforeFirstStep)
-{
-  auto world = LoadWorld(BoxWorld("0 0 -9.8", 1.0, 0.0, false));
-  ASSERT_TRUE(world);
-  auto link = GetBoxLink(world);
-  ASSERT_TRUE(link);
-
-  AssertVectorApprox vectorPredicate(1e-12);
-  const auto frameData = link->FrameDataRelativeToWorld();
-  EXPECT_PRED_FORMAT2(vectorPredicate, Eigen::Vector3d::Zero(),
-                      frameData.linearAcceleration);
-  EXPECT_PRED_FORMAT2(vectorPredicate, Eigen::Vector3d::Zero(),
-                      frameData.angularAcceleration);
-}
-
-/////////////////////////////////////////////////
-// A falling body accelerates at gravity. This is what gz-sim's IMU system
-// subtracts gravity from, so a falling accelerometer reads zero.
-TEST(LinkAcceleration, FreeFall)
-{
-  auto world = LoadWorld(BoxWorld("0 0 -9.8", 10.0, 0.0, false));
-  ASSERT_TRUE(world);
-  auto link = GetBoxLink(world);
-  ASSERT_TRUE(link);
-
-  gz::physics::ForwardStep::Input input;
-  gz::physics::ForwardStep::State state;
-  gz::physics::ForwardStep::Output output;
-  world->Step(output, state, input);
-
-  AssertVectorApprox vectorPredicate(1e-9);
-  const auto frameData = link->FrameDataRelativeToWorld();
-  EXPECT_PRED_FORMAT2(vectorPredicate, Eigen::Vector3d(0, 0, -9.8),
-                      frameData.linearAcceleration);
-  EXPECT_PRED_FORMAT2(vectorPredicate, Eigen::Vector3d::Zero(),
-                      frameData.angularAcceleration);
-}
-
-/////////////////////////////////////////////////
-// A body resting on the ground doesn't accelerate: the contact force cancels
-// gravity.
-TEST(LinkAcceleration, RestingOnGround)
-{
-  auto world = LoadWorld(BoxWorld("0 0 -9.8", 0.1, 0.0, true));
-  ASSERT_TRUE(world);
-  auto link = GetBoxLink(world);
-  ASSERT_TRUE(link);
-
-  gz::physics::ForwardStep::Input input;
-  gz::physics::ForwardStep::State state;
-  gz::physics::ForwardStep::Output output;
-  for (std::size_t i = 0; i < 2000; ++i)
-    world->Step(output, state, input);
-
-  AssertVectorApprox vectorPredicate(1e-3);
-  const auto frameData = link->FrameDataRelativeToWorld();
-  EXPECT_PRED_FORMAT2(vectorPredicate, Eigen::Vector3d::Zero(),
-                      frameData.linearAcceleration);
-  EXPECT_PRED_FORMAT2(vectorPredicate, Eigen::Vector3d::Zero(),
-                      frameData.angularAcceleration);
-}
-
-/////////////////////////////////////////////////
-// An external force and torque produce F / m and tau / I for one step, and
-// the accelerations return to zero once they are cleared.
-TEST(LinkAcceleration, ExternalForceAndTorque)
-{
-  auto world = LoadWorld(BoxWorld("0 0 0", 1.0, 0.0, false));
-  ASSERT_TRUE(world);
-  auto link = GetBoxLink(world);
-  ASSERT_TRUE(link);
-
-  gz::physics::ForwardStep::Input input;
-  gz::physics::ForwardStep::State state;
-  gz::physics::ForwardStep::Output output;
-
-  link->AddExternalForce(Eigen::Vector3d(2, -4, 0));
-  link->AddExternalTorque(Eigen::Vector3d(0, 0, 0.1));
-  world->Step(output, state, input);
-
-  AssertVectorApprox vectorPredicate(1e-6);
-  auto frameData = link->FrameDataRelativeToWorld();
-  EXPECT_PRED_FORMAT2(vectorPredicate, Eigen::Vector3d(1, -2, 0),
-                      frameData.linearAcceleration);
-  EXPECT_PRED_FORMAT2(vectorPredicate, Eigen::Vector3d(0, 0, 10),
-                      frameData.angularAcceleration);
-
-  world->Step(output, state, input);
-  frameData = link->FrameDataRelativeToWorld();
-  EXPECT_PRED_FORMAT2(vectorPredicate, Eigen::Vector3d::Zero(),
-                      frameData.linearAcceleration);
-  EXPECT_PRED_FORMAT2(vectorPredicate, Eigen::Vector3d::Zero(),
-                      frameData.angularAcceleration);
-}
-
-/////////////////////////////////////////////////
-// A body spinning freely about its center of mass, which is 0.5 m from the
-// link origin. The center of mass doesn't accelerate, but the link origin
-// moves on a circle around it, so its acceleration is centripetal:
-// w^2 * (com - origin), 2 m/s^2 toward the center of mass. The reported
-// acceleration is the one the step integrated, so it equals the change in
-// velocity over the step divided by the step size.
-TEST(LinkAcceleration, CentripetalAtOffsetOrigin)
-{
-  auto world = LoadWorld(BoxWorld("0 0 0", 1.0, 0.5, false));
-  ASSERT_TRUE(world);
-  auto link = GetBoxLink(world);
-  ASSERT_TRUE(link);
-  auto freeGroup = world->GetModel("box")->FindFreeGroup();
-  ASSERT_TRUE(freeGroup);
-
-  const double w = 2.0;
-  freeGroup->SetWorldAngularVelocity(Eigen::Vector3d(0, 0, w));
-
-  const double dt = 0.001;
-  gz::physics::ForwardStep::Input input;
-  gz::physics::ForwardStep::State state;
-  gz::physics::ForwardStep::Output output;
-  input.Get<std::chrono::steady_clock::duration>() =
-      std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-          std::chrono::duration<double>(dt));
-
-  const auto before = link->FrameDataRelativeToWorld();
-  const Eigen::Vector3d expected =
-      w * w * (before.pose * Eigen::Vector3d(0.5, 0, 0) -
-               before.pose.translation());
-  ASSERT_NEAR(2.0, expected.norm(), 1e-9);
-
-  world->Step(output, state, input);
-  const auto after = link->FrameDataRelativeToWorld();
-
-  AssertVectorApprox vectorPredicate(1e-6);
-  EXPECT_PRED_FORMAT2(vectorPredicate, expected, after.linearAcceleration);
-  EXPECT_PRED_FORMAT2(vectorPredicate,
-                      (after.linearVelocity - before.linearVelocity) / dt,
-                      after.linearAcceleration);
-  EXPECT_PRED_FORMAT2(vectorPredicate, Eigen::Vector3d::Zero(),
-                      after.angularAcceleration);
-}
-
-/////////////////////////////////////////////////
 /// \brief Step input with the given step size.
 gz::physics::ForwardStep::Input StepInput(double _dt)
 {
@@ -322,11 +178,11 @@ std::string ArmWorld(double _jointX, const std::string &_axis)
 }
 
 /////////////////////////////////////////////////
-// A joint commanded to a velocity reaches most of it in one step. The link
-// reports the acceleration the step integrated, the change in angular velocity
-// over the step divided by the step size, not the explicit acceleration that
-// the implicit integrator replaces.
-TEST(LinkAcceleration, VelocityCommandedJoint)
+// Setting the state or the gravity invalidates the accelerations of the last
+// step: until the next step, the links and joints report zero, as they do
+// before the first step. The common link_acceleration test checks the
+// accelerations themselves.
+TEST(LinkAcceleration, StateChangeClearsAccelerations)
 {
   auto world = LoadWorld(ArmWorld(0.0, "0 0 1"));
   ASSERT_TRUE(world);
@@ -337,36 +193,43 @@ TEST(LinkAcceleration, VelocityCommandedJoint)
   auto joint = model->GetJoint("joint");
   ASSERT_TRUE(joint);
 
-  const double dt = 0.001;
-  auto input = StepInput(dt);
+  auto input = StepInput(0.001);
   gz::physics::ForwardStep::State state;
   gz::physics::ForwardStep::Output output;
+  AssertVectorApprox vectorPredicate(1e-12);
 
-  const auto before = link->FrameDataRelativeToWorld();
-  joint->SetVelocityCommand(0, 1.0);
-  world->Step(output, state, input);
-  const auto after = link->FrameDataRelativeToWorld();
+  auto stepWithCommand = [&]()
+  {
+    joint->SetVelocityCommand(0, 1.0);
+    world->Step(output, state, input);
+    ASSERT_GT(std::abs(joint->GetAcceleration(0)), 1.0);
+    ASSERT_GT(link->FrameDataRelativeToWorld().angularAcceleration.norm(),
+              1.0);
+  };
+  auto expectZero = [&]()
+  {
+    const auto frameData = link->FrameDataRelativeToWorld();
+    EXPECT_PRED_FORMAT2(vectorPredicate, Eigen::Vector3d::Zero(),
+                        frameData.angularAcceleration);
+    EXPECT_PRED_FORMAT2(vectorPredicate, Eigen::Vector3d::Zero(),
+                        frameData.linearAcceleration);
+    EXPECT_DOUBLE_EQ(0.0, joint->GetAcceleration(0));
+  };
 
-  // The servo gets most of the way to the command in one step.
-  EXPECT_GT(after.angularVelocity.z(), 0.5);
+  // Before the first step.
+  expectZero();
 
-  AssertVectorApprox vectorPredicate(1e-6);
-  EXPECT_PRED_FORMAT2(vectorPredicate,
-                      (after.angularVelocity - before.angularVelocity) / dt,
-                      after.angularAcceleration);
-  // The link origin is on the joint axis, so it doesn't accelerate.
-  EXPECT_PRED_FORMAT2(vectorPredicate, Eigen::Vector3d::Zero(),
-                      after.linearAcceleration);
-  // The joint reports the same acceleration as its child link.
-  EXPECT_NEAR(after.angularAcceleration.z(), joint->GetAcceleration(0), 1e-6);
-
-  // Setting the state invalidates the accelerations until the next step.
+  stepWithCommand();
   joint->SetVelocity(0, 0.0);
-  const auto reset = link->FrameDataRelativeToWorld();
-  EXPECT_PRED_FORMAT2(vectorPredicate, Eigen::Vector3d::Zero(),
-                      reset.angularAcceleration);
-  EXPECT_PRED_FORMAT2(vectorPredicate, Eigen::Vector3d::Zero(),
-                      reset.linearAcceleration);
+  expectZero();
+
+  stepWithCommand();
+  joint->SetPosition(0, 0.5);
+  expectZero();
+
+  stepWithCommand();
+  world->SetGravity(Eigen::Vector3d(0, 0, -1.0));
+  expectZero();
 }
 
 /////////////////////////////////////////////////

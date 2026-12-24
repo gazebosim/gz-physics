@@ -318,14 +318,13 @@ double JointFeatures::GetJointAcceleration(
   {
     return math::NAN_D;
   }
-  // After a step, report the acceleration the step integrated, the same one
-  // the links report (see WorldForwardStep). Otherwise fall back to qacc.
-  const auto *worldInfo = jointInfo->worldInfo;
-  const auto *d = worldInfo->mjDataObj;
-  const std::size_t index = jointInfo->nv_index + _dof;
-  if (d->flg_rnepost && index < worldInfo->qaccStep.size())
-    return worldInfo->qaccStep[index];
-  return d->qacc[index];
+  // After a step, qacc holds the acceleration the step integrated, the same
+  // one the links report (see WorldForwardStep). Before the first step, or
+  // after the state was set, it is not valid, so report zero, as the links do.
+  const auto *d = jointInfo->worldInfo->mjDataObj;
+  if (!d->flg_rnepost)
+    return 0.0;
+  return d->qacc[jointInfo->nv_index + _dof];
 }
 
 /////////////////////////////////////////////////

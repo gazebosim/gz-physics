@@ -352,10 +352,10 @@ struct WorldInfo
   mjData *mjDataObj{nullptr};
   bool specDirty{true};
 
-  /// \brief Joint velocities before the last step, then the change in them
-  /// over the step divided by the step size, which GetJointAcceleration
-  /// reports. Kept here so that the buffer is not allocated every step.
-  std::vector<mjtNum> qaccStep{};
+  /// \brief Joint velocities before the last step, used to compute the
+  /// accelerations of the step. Kept here so that the buffer is not
+  /// allocated every step.
+  std::vector<mjtNum> prevQvel{};
 
   std::string name{};
   std::vector<std::shared_ptr<JointInfo>> joints{};

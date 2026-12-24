@@ -14,6 +14,7 @@ set(tests
   joint_mimic_features
   joint_transmitted_wrench_features
   kinematic_features
+  link_acceleration
   link_features
   model_features
   shape_features
