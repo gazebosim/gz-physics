@@ -34,6 +34,7 @@
 #include <gz/physics/ForwardStep.hh>
 #include <gz/physics/FrameSemantics.hh>
 #include <gz/physics/GetBoundingBox.hh>
+#include <gz/physics/Joint.hh>
 #include <gz/physics/Link.hh>
 #include <gz/physics/World.hh>
 #include <gz/physics/sdf/ConstructWorld.hh>
@@ -84,7 +85,9 @@ using AssertVectorApprox = gz::physics::test::AssertVectorApprox;
 struct LinkFeaturesList : gz::physics::FeatureList<
     gz::physics::AddLinkExternalForceTorque,
     gz::physics::ForwardStep,
+    gz::physics::GetBasicJointState,
     gz::physics::Gravity,
+    gz::physics::SetBasicJointState,
     gz::physics::sdf::ConstructSdfWorld,
     gz::physics::sdf::ConstructSdfModel,
     gz::physics::GetJointFromModel,
@@ -232,22 +235,23 @@ TYPED_TEST(LinkFeaturesTest, JointSetCommand)
       const Eigen::Vector3d expectedForce =
           Eigen::AngleAxisd(GZ_PI, Eigen::Vector3d::UnitZ()) * cmdLocalForce;
 
-      // const Eigen::Vector3d expectedTorque =
-      //     Eigen::AngleAxisd(GZ_PI, Eigen::Vector3d::UnitZ()) * cmdLocalTorque;
+      const Eigen::Vector3d expectedTorque =
+          Eigen::AngleAxisd(GZ_PI, Eigen::Vector3d::UnitZ()) * cmdLocalTorque;
 
       const auto frameData = link->FrameDataRelativeToWorld();
 
-      auto accelLinear = (frameData.linearVelocity - initialFrameData.linearVelocity) * 1000;
-      // auto accelAngular = (frameData.angularVelocity - initialFrameData.angularVelocity) * 1000;
+      auto accelLinear =
+          (frameData.linearVelocity - initialFrameData.linearVelocity) * 1000;
+      auto accelAngular =
+          (frameData.angularVelocity - initialFrameData.angularVelocity) * 1000;
 
       EXPECT_PRED_FORMAT2(vectorPredicate, expectedForce,
                           mass * (accelLinear));
 
-      // The moment of inertia of the sphere is a multiple of the identity matrix.
-      // Hence the gyroscopic coupling terms are zero
-      // TODO(ahcorde) : review
-      // EXPECT_PRED_FORMAT2(vectorPredicate, expectedTorque,
-      //                     moi * accelAngular);
+      // The moment of inertia of the sphere is a multiple of the identity
+      // matrix. Hence the gyroscopic coupling terms are zero
+      EXPECT_PRED_FORMAT2(vectorPredicate, expectedTorque,
+                          moi * accelAngular);
     }
 
     // Test the other AddExternalForce and AddExternalTorque APIs
@@ -327,6 +331,236 @@ TYPED_TEST(LinkFeaturesTest, JointSetCommand)
                           moi * accelAngular);
     }
 
+  }
+}
+
+TYPED_TEST(LinkFeaturesTest, RotatedLinkAndInertialExternalTorque)
+{
+  const std::string worldStr = R"(
+    <sdf version="1.8">
+      <world name="rotated_torque_world">
+        <gravity>0 0 0</gravity>
+        <model name="rotated_link">
+          <pose>0 0 0 0 0 1.5707963267948966</pose>
+          <link name="link">
+            <inertial>
+              <mass>1.0</mass>
+              <inertia>
+                <ixx>0.4</ixx><iyy>0.4</iyy><izz>0.4</izz>
+              </inertia>
+            </inertial>
+          </link>
+        </model>
+        <model name="rotated_inertial">
+          <pose>0 3 0 0 0 0</pose>
+          <link name="link">
+            <inertial>
+              <pose>0 0 0 0 0 1.5707963267948966</pose>
+              <mass>1.0</mass>
+              <inertia>
+                <ixx>0.4</ixx><iyy>0.4</iyy><izz>0.4</izz>
+              </inertia>
+            </inertial>
+          </link>
+        </model>
+      </world>
+    </sdf>)";
+
+  for (const std::string &name : this->pluginNames)
+  {
+    gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
+    auto engine = gz::physics::RequestEngine3d<LinkFeaturesList>::From(plugin);
+    ASSERT_NE(nullptr, engine);
+
+    sdf::Root root;
+    const sdf::Errors errors = root.LoadSdfString(worldStr);
+    ASSERT_TRUE(errors.empty()) << errors.front();
+
+    auto world = engine->ConstructWorld(*root.WorldByIndex(0));
+    ASSERT_NE(nullptr, world);
+
+    const Eigen::Matrix3d moi = Eigen::Matrix3d::Identity() * 0.4;
+    AssertVectorApprox vectorPredicate(1e-4);
+    gz::physics::ForwardStep::Input input;
+    gz::physics::ForwardStep::State state;
+    gz::physics::ForwardStep::Output output;
+
+    // 1. Model yawed +pi/2: verify world-frame and link-frame torques.
+    {
+      auto model = world->GetModel("rotated_link");
+      ASSERT_NE(nullptr, model);
+      auto link = model->GetLink("link");
+      ASSERT_NE(nullptr, link);
+
+      const Eigen::Vector3d cmdWorldTorque{0.4, 0.0, 0.0};
+      auto before = link->FrameDataRelativeToWorld();
+      link->AddExternalTorque(cmdWorldTorque);
+      world->Step(output, state, input);
+      auto after = link->FrameDataRelativeToWorld();
+      const Eigen::Vector3d accelWorld =
+          (after.angularVelocity - before.angularVelocity) * 1000.0;
+      EXPECT_PRED_FORMAT2(vectorPredicate, cmdWorldTorque, moi * accelWorld);
+
+      const Eigen::Vector3d cmdLocalTorque{0.4, 0.0, 0.0};
+      before = link->FrameDataRelativeToWorld();
+      const Eigen::Vector3d expectedWorld =
+          before.pose.linear() * cmdLocalTorque;
+      link->AddExternalTorque(
+          gz::physics::RelativeTorque3d(*link, cmdLocalTorque));
+      world->Step(output, state, input);
+      after = link->FrameDataRelativeToWorld();
+      const Eigen::Vector3d accelLocal =
+          (after.angularVelocity - before.angularVelocity) * 1000.0;
+      EXPECT_PRED_FORMAT2(vectorPredicate, expectedWorld, moi * accelLocal);
+    }
+
+    // 2. Unrotated model with inertial pose yawed +pi/2: COM-frame rotation
+    // must not be re-applied to world-frame torques.
+    {
+      auto model = world->GetModel("rotated_inertial");
+      ASSERT_NE(nullptr, model);
+      auto link = model->GetLink("link");
+      ASSERT_NE(nullptr, link);
+
+      const Eigen::Vector3d cmdTorque{0.4, 0.0, 0.0};
+      auto before = link->FrameDataRelativeToWorld();
+      link->AddExternalTorque(cmdTorque);
+      world->Step(output, state, input);
+      auto after = link->FrameDataRelativeToWorld();
+      const Eigen::Vector3d accelWorld =
+          (after.angularVelocity - before.angularVelocity) * 1000.0;
+      EXPECT_PRED_FORMAT2(vectorPredicate, cmdTorque, moi * accelWorld);
+
+      before = link->FrameDataRelativeToWorld();
+      const Eigen::Vector3d expectedWorld = before.pose.linear() * cmdTorque;
+      link->AddExternalTorque(
+          gz::physics::RelativeTorque3d(*link, cmdTorque));
+      world->Step(output, state, input);
+      after = link->FrameDataRelativeToWorld();
+      const Eigen::Vector3d accelLocal =
+          (after.angularVelocity - before.angularVelocity) * 1000.0;
+      EXPECT_PRED_FORMAT2(vectorPredicate, expectedWorld, moi * accelLocal);
+    }
+  }
+}
+
+TYPED_TEST(LinkFeaturesTest, ChildLinkExternalForceAndTorque)
+{
+  // Fixed-base model yawed +pi/2 around Z so the revolute joint (local +Y)
+  // has world axis (-1, 0, 0) and child COM starts at world (0, 1, 0).
+  // Effective inertia about the joint is I_yy + m * r^2 = 1 + 1 * 1^2 = 2.
+  const std::string worldStr = R"(
+    <sdf version="1.8">
+      <world name="child_wrench_world">
+        <gravity>0 0 0</gravity>
+        <model name="arm">
+          <pose>0 0 0 0 0 1.5707963267948966</pose>
+          <link name="base">
+            <inertial>
+              <mass>1.0</mass>
+              <inertia>
+                <ixx>1.0</ixx><iyy>1.0</iyy><izz>1.0</izz>
+              </inertia>
+            </inertial>
+          </link>
+          <joint name="fixed_world" type="fixed">
+            <parent>world</parent>
+            <child>base</child>
+          </joint>
+          <link name="child">
+            <pose>1 0 0 0 0 0</pose>
+            <inertial>
+              <mass>1.0</mass>
+              <inertia>
+                <ixx>1.0</ixx><iyy>1.0</iyy><izz>1.0</izz>
+              </inertia>
+            </inertial>
+          </link>
+          <joint name="rev" type="revolute">
+            <pose relative_to="base">0 0 0 0 0 0</pose>
+            <parent>base</parent>
+            <child>child</child>
+            <axis>
+              <xyz>0 1 0</xyz>
+            </axis>
+          </joint>
+        </model>
+      </world>
+    </sdf>)";
+
+  for (const std::string &name : this->pluginNames)
+  {
+    gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
+    auto engine = gz::physics::RequestEngine3d<LinkFeaturesList>::From(plugin);
+    ASSERT_NE(nullptr, engine);
+
+    sdf::Root root;
+    const sdf::Errors errors = root.LoadSdfString(worldStr);
+    ASSERT_TRUE(errors.empty()) << errors.front();
+
+    auto world = engine->ConstructWorld(*root.WorldByIndex(0));
+    ASSERT_NE(nullptr, world);
+
+    auto model = world->GetModel("arm");
+    ASSERT_NE(nullptr, model);
+    auto child = model->GetLink("child");
+    ASSERT_NE(nullptr, child);
+    auto rev = model->GetJoint("rev");
+    ASSERT_NE(nullptr, rev);
+
+    gz::physics::ForwardStep::Input input;
+    gz::physics::ForwardStep::State state;
+    gz::physics::ForwardStep::Output output;
+
+    // 1. Force at child COM on step 0 (before any previous WorldForwardStep):
+    // moment about joint is (0,1,0) x (0,0,1) = (1,0,0), dot (-1,0,0) = -1,
+    // alpha = -1 / 2 = -0.5 rad/s^2 -> dVel = -0.0005 rad/s.
+    child->AddExternalForce(
+        gz::physics::RelativeForce3d(
+            gz::physics::FrameID::World(), Eigen::Vector3d(0.0, 0.0, 1.0)),
+        gz::physics::RelativePosition3d(*child, Eigen::Vector3d::Zero()));
+    world->Step(output, state, input);
+    EXPECT_NEAR(-0.0005, rev->GetVelocity(0), 1e-5);
+
+    // 2. Child-link external torque (world frame and link frame) after a step.
+    rev->SetPosition(0, 0.0);
+    rev->SetVelocity(0, 0.0);
+    world->Step(output, state, input);
+
+    // World torque (-2, 0, 0) is aligned with joint axis (-1, 0, 0):
+    // alpha = +2 / 2 = +1.0 rad/s^2 -> dVel = +0.001 rad/s.
+    child->AddExternalTorque(Eigen::Vector3d(-2.0, 0.0, 0.0));
+    world->Step(output, state, input);
+    EXPECT_NEAR(0.001, rev->GetVelocity(0), 1e-5);
+
+    // World torque (0, 2, 0) is perpendicular to joint axis (-1, 0, 0):
+    // expected dVel = 0.
+    rev->SetPosition(0, 0.0);
+    rev->SetVelocity(0, 0.0);
+    child->AddExternalTorque(Eigen::Vector3d(0.0, 2.0, 0.0));
+    world->Step(output, state, input);
+    EXPECT_NEAR(0.0, rev->GetVelocity(0), 1e-5);
+
+    // Link-frame torque (0, 2, 0) is along child +Y == joint axis:
+    // expected dVel = +0.001 rad/s.
+    rev->SetPosition(0, 0.0);
+    rev->SetVelocity(0, 0.0);
+    child->AddExternalTorque(
+        gz::physics::RelativeTorque3d(*child, Eigen::Vector3d(0.0, 2.0, 0.0)));
+    world->Step(output, state, input);
+    EXPECT_NEAR(0.001, rev->GetVelocity(0), 1e-5);
+
+    // 3. Force at child COM immediately after SetPosition (child moves to
+    // world (0, 0, -1)): moment (0,0,-1) x (0,1,0) = (1,0,0),
+    // dot (-1,0,0) = -1 -> dVel = -0.0005 rad/s.
+    rev->SetPosition(0, GZ_PI * 0.5);
+    rev->SetVelocity(0, 0.0);
+    child->AddExternalForce(
+        gz::physics::RelativeForce3d(
+            gz::physics::FrameID::World(), Eigen::Vector3d(0.0, 1.0, 0.0)),
+        gz::physics::RelativePosition3d(*child, Eigen::Vector3d::Zero()));
+    world->Step(output, state, input);
+    EXPECT_NEAR(-0.0005, rev->GetVelocity(0), 1e-5);
   }
 }
 

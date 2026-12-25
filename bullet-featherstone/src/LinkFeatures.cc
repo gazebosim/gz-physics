@@ -32,22 +32,21 @@ void LinkFeatures::AddLinkExternalForceInWorld(
   auto *link = this->ReferenceInterface<LinkInfo>(_id);
   auto *model = this->ReferenceInterface<ModelInfo>(link->model);
 
-  auto F = convertVec(_force);
+  const btVector3 F = convertVec(_force);
 
   if (link->indexInModel.has_value())
   {
-    btVector3 forceWorld = F;
-    btVector3 relPosWorld =
-      convertVec(_position) - model->body->getLink(
-        link->indexInModel.value()).m_cachedWorldTransform.getOrigin();
+    const int linkIndex = link->indexInModel.value();
+    const btVector3 comPosWorld =
+      model->body->localPosToWorld(linkIndex, btVector3(0, 0, 0));
+    const btVector3 relPosWorld = convertVec(_position) - comPosWorld;
 
-    model->body->addLinkForce(link->indexInModel.value(), forceWorld);
-    model->body->addLinkTorque(
-      link->indexInModel.value(), relPosWorld.cross(forceWorld));
+    model->body->addLinkForce(linkIndex, F);
+    model->body->addLinkTorque(linkIndex, relPosWorld.cross(F));
   }
   else
   {
-    btVector3 relPosWorld =
+    const btVector3 relPosWorld =
       convertVec(_position) -
       model->body->getBaseWorldTransform().getOrigin();
     model->body->addBaseForce(F);
@@ -68,15 +67,11 @@ void LinkFeatures::AddLinkExternalTorqueInWorld(
 
   if (link->indexInModel.has_value())
   {
-    btVector3 torqueWorld =
-      model->body->getLink(link->indexInModel.value()).
-        m_cachedWorldTransform.getBasis() * T;
-    model->body->addLinkTorque(link->indexInModel.value(), torqueWorld);
+    model->body->addLinkTorque(link->indexInModel.value(), T);
   }
   else
   {
-    btVector3 torqueWorld = model->body->getBaseWorldTransform().getBasis() * T;
-    model->body->addBaseTorque(torqueWorld);
+    model->body->addBaseTorque(T);
   }
   model->body->wakeUp();
 }
