@@ -21,7 +21,9 @@
 
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gz/physics/Entity.hh>
@@ -35,6 +37,44 @@ namespace physics
 {
 namespace mujoco
 {
+namespace
+{
+template <typename StorageT>
+auto FindByIndex(const StorageT &_storage, std::size_t _containerId,
+                 std::size_t _index)
+    -> std::optional<std::pair<
+        std::size_t, typename decltype(_storage.idToObject)::mapped_type>>
+{
+  auto it = _storage.indexInContainerToID.find(_containerId);
+  if (it == _storage.indexInContainerToID.end() || _index >= it->second.size())
+  {
+    return std::nullopt;
+  }
+  const std::size_t id = it->second[_index];
+  if (auto obj = _storage.MaybeAt(id); obj && *obj)
+  {
+    return std::make_pair(id, *obj);
+  }
+  return std::nullopt;
+}
+
+template <typename StorageT, typename KeyT>
+auto FindByKey(const StorageT &_storage, const KeyT &_key)
+    -> std::optional<std::pair<
+        std::size_t, typename decltype(_storage.idToObject)::mapped_type>>
+{
+  auto it = _storage.objectToID.find(_key);
+  if (it == _storage.objectToID.end())
+  {
+    return std::nullopt;
+  }
+  if (auto obj = _storage.MaybeAt(it->second); obj && *obj)
+  {
+    return std::make_pair(it->second, *obj);
+  }
+  return std::nullopt;
+}
+}  // namespace
 
 /////////////////////////////////////////////////
 std::size_t EntityManagementFeatures::GetWorldCount(
@@ -51,21 +91,24 @@ Identity EntityManagementFeatures::GetWorld(const Identity &,
   {
     return this->GenerateInvalidId();
   }
-  if (this->worlds.indexInContainerToID.begin()->second.size() <= _worldIndex)
+  const std::size_t containerId =
+      this->worlds.indexInContainerToID.begin()->first;
+  if (auto entry = FindByIndex(this->worlds, containerId, _worldIndex))
   {
-    return this->GenerateInvalidId();
+    return this->GenerateIdentity(entry->first, entry->second);
   }
-  const std::size_t id =
-      this->worlds.indexInContainerToID.begin()->second[_worldIndex];
-  return this->GenerateIdentity(id, this->worlds.idToObject.at(id));
+  return this->GenerateInvalidId();
 }
 
 /////////////////////////////////////////////////
 Identity EntityManagementFeatures::GetWorld(const Identity &,
                                             const std::string &_worldName) const
 {
-  const std::size_t id = this->worlds.IdentityOf(_worldName);
-  return this->GenerateIdentity(id, this->worlds.idToObject.at(id));
+  if (auto entry = FindByKey(this->worlds, _worldName))
+  {
+    return this->GenerateIdentity(entry->first, entry->second);
+  }
+  return this->GenerateInvalidId();
 }
 
 /////////////////////////////////////////////////
@@ -121,11 +164,13 @@ std::size_t EntityManagementFeatures::GetModelCount(
   // direct children of the world. So, we cannot simply return
   // worldInfo->models.size(), because that returns the total count of all
   // models (including recursively nested submodels).
-  if (worldInfo->models.size() == 0)
+  const auto &indexMap = worldInfo->models.indexInContainerToID;
+  auto it = indexMap.find(_worldID);
+  if (it == indexMap.end())
   {
     return 0u;
   }
-  return worldInfo->models.indexInContainerToID.at(_worldID).size();
+  return it->second.size();
 }
 
 /////////////////////////////////////////////////
@@ -133,15 +178,11 @@ Identity EntityManagementFeatures::GetModel(const Identity &_worldID,
                                             std::size_t _modelIndex) const
 {
   const auto *worldInfo = this->ReferenceInterface<WorldInfo>(_worldID);
-  const auto &models = worldInfo->models;
-  const auto &indexInContainerToID =
-      models.indexInContainerToID.at(_worldID);
-  if (indexInContainerToID.size() <= _modelIndex)
+  if (auto entry = FindByIndex(worldInfo->models, _worldID, _modelIndex))
   {
-    return this->GenerateInvalidId();
+    return this->GenerateIdentity(entry->first, entry->second);
   }
-  const std::size_t id = indexInContainerToID[_modelIndex];
-  return this->GenerateIdentity(id, models.at(id));
+  return this->GenerateInvalidId();
 }
 /////////////////////////////////////////////////
 Identity EntityManagementFeatures::GetModel(const Identity &_worldID,
@@ -149,12 +190,11 @@ Identity EntityManagementFeatures::GetModel(const Identity &_worldID,
 {
   const auto *worldInfo = this->ReferenceInterface<WorldInfo>(_worldID);
   const std::string scopedName = this->JoinNames(worldInfo->name, _modelName);
-  if (!worldInfo->models.HasEntity(scopedName))
+  if (auto entry = FindByKey(worldInfo->models, scopedName))
   {
-    return this->GenerateInvalidId();
+    return this->GenerateIdentity(entry->first, entry->second);
   }
-  const std::size_t id = worldInfo->models.IdentityOf(scopedName);
-  return this->GenerateIdentity(id, worldInfo->models.at(id));
+  return this->GenerateInvalidId();
 }
 
 /////////////////////////////////////////////////
@@ -179,8 +219,16 @@ Identity EntityManagementFeatures::GetWorldOfModel(
 {
   const auto *worldInfo =
       this->ReferenceInterface<ModelInfo>(_modelID)->worldInfo;
-  auto worldInfoSharedPtr = this->worlds.at(worldInfo->entityId);
-  return GenerateIdentity(worldInfoSharedPtr->entityId, worldInfoSharedPtr);
+  if (!worldInfo)
+  {
+    return this->GenerateInvalidId();
+  }
+  if (auto worldPtr = this->worlds.MaybeAt(worldInfo->entityId);
+      worldPtr && *worldPtr)
+  {
+    return this->GenerateIdentity((*worldPtr)->entityId, *worldPtr);
+  }
+  return this->GenerateInvalidId();
 }
 
 /////////////////////////////////////////////////
@@ -202,19 +250,12 @@ Identity EntityManagementFeatures::GetNestedModel(
     const Identity &_modelID, const std::size_t _modelIndex) const
 {
   const auto *modelInfo = this->ReferenceInterface<ModelInfo>(_modelID);
-  const auto &models = modelInfo->worldInfo->models;
-  auto it = models.indexInContainerToID.find(_modelID);
-  if (it == models.indexInContainerToID.end() ||
-      _modelIndex >= it->second.size())
+  if (auto entry = FindByIndex(modelInfo->worldInfo->models, _modelID,
+                               _modelIndex))
   {
-    return this->GenerateInvalidId();
+    return this->GenerateIdentity(entry->first, entry->second);
   }
-  const std::size_t id = it->second[_modelIndex];
-  if (!models.HasEntity(id))
-  {
-    return this->GenerateInvalidId();
-  }
-  return this->GenerateIdentity(id, models.at(id));
+  return this->GenerateInvalidId();
 }
 
 /////////////////////////////////////////////////
@@ -227,13 +268,12 @@ Identity EntityManagementFeatures::GetNestedModel(
   {
     return this->GenerateInvalidId();
   }
-  const auto &models = modelInfo->worldInfo->models;
-  const std::size_t id = it->second;
-  if (!models.HasEntity(id))
+  if (auto model = modelInfo->worldInfo->models.MaybeAt(it->second);
+      model && *model)
   {
-    return this->GenerateInvalidId();
+    return this->GenerateIdentity(it->second, *model);
   }
-  return this->GenerateIdentity(id, models.at(id));
+  return this->GenerateInvalidId();
 }
 
 /////////////////////////////////////////////////
@@ -248,14 +288,11 @@ Identity EntityManagementFeatures::GetLink(const Identity &_modelID,
                                            std::size_t _linkIndex) const
 {
   const auto *modelInfo = this->ReferenceInterface<ModelInfo>(_modelID);
-  if (modelInfo->links.indexInContainerToID.at(_modelID).size() <= _linkIndex)
+  if (auto entry = FindByIndex(modelInfo->links, _modelID, _linkIndex))
   {
-    return this->GenerateInvalidId();
+    return this->GenerateIdentity(entry->first, entry->second);
   }
-
-  const std::size_t id =
-      modelInfo->links.indexInContainerToID.at(_modelID)[_linkIndex];
-  return this->GenerateIdentity(id, modelInfo->links.at(id));
+  return this->GenerateInvalidId();
 }
 
 /////////////////////////////////////////////////
@@ -263,6 +300,10 @@ Identity EntityManagementFeatures::GetLink(const Identity &_modelID,
                                            const std::string &_linkName) const
 {
   const auto *modelInfo = this->ReferenceInterface<ModelInfo>(_modelID);
+  if (!modelInfo->parentBody)
+  {
+    return this->GenerateInvalidId();
+  }
   const auto *child =
       mjs_findChild(modelInfo->parentBody,
                     ::sdf::JoinName(modelInfo->name, _linkName).c_str());
@@ -272,13 +313,11 @@ Identity EntityManagementFeatures::GetLink(const Identity &_modelID,
     return this->GenerateInvalidId();
   }
 
-  auto linkInfo = modelInfo->links.at(child);
-  if (!linkInfo)
+  if (auto entry = FindByKey(modelInfo->links, child))
   {
-    return this->GenerateInvalidId();
+    return this->GenerateIdentity(entry->first, entry->second);
   }
-
-  return this->GenerateIdentity(linkInfo->entityId, linkInfo);
+  return this->GenerateInvalidId();
 }
 
 /////////////////////////////////////////////////
@@ -339,14 +378,11 @@ Identity EntityManagementFeatures::GetJoint(
     const Identity &_modelID, const std::size_t _jointIndex) const
 {
   const auto *modelInfo = this->ReferenceInterface<ModelInfo>(_modelID);
-  if (modelInfo->joints.indexInContainerToID.at(_modelID).size() <= _jointIndex)
+  if (auto entry = FindByIndex(modelInfo->joints, _modelID, _jointIndex))
   {
-    return this->GenerateInvalidId();
+    return this->GenerateIdentity(entry->first, entry->second);
   }
-
-  const std::size_t id =
-      modelInfo->joints.indexInContainerToID.at(_modelID)[_jointIndex];
-  return this->GenerateIdentity(id, modelInfo->joints.at(id));
+  return this->GenerateInvalidId();
 }
 
 /////////////////////////////////////////////////
@@ -354,12 +390,10 @@ Identity EntityManagementFeatures::GetJoint(
     const Identity &_modelID, const std::string &_jointName) const
 {
   const auto *modelInfo = this->ReferenceInterface<ModelInfo>(_modelID);
-  if (modelInfo->joints.HasEntity(_jointName))
+  if (auto entry = FindByKey(modelInfo->joints, _jointName))
   {
-    auto jointInfo = modelInfo->joints.at(_jointName);
-    return this->GenerateIdentity(jointInfo->entityId, jointInfo);
+    return this->GenerateIdentity(entry->first, entry->second);
   }
-
   return this->GenerateInvalidId();
 }
 
@@ -403,14 +437,12 @@ std::size_t EntityManagementFeatures::GetShapeCount(
 Identity EntityManagementFeatures::GetShape(
   const Identity &_linkID, std::size_t _shapeIndex) const
 {
-  const auto linkInfo = this->ReferenceInterface<LinkInfo>(_linkID);
-  if (linkInfo->shapes.indexInContainerToID.at(_linkID).size() <= _shapeIndex)
+  const auto *linkInfo = this->ReferenceInterface<LinkInfo>(_linkID);
+  if (auto entry = FindByIndex(linkInfo->shapes, _linkID, _shapeIndex))
   {
-    return this->GenerateInvalidId();
+    return this->GenerateIdentity(entry->first, entry->second);
   }
-  const std::size_t id =
-      linkInfo->shapes.indexInContainerToID.at(_linkID)[_shapeIndex];
-  return this->GenerateIdentity(id, linkInfo->shapes.at(id));
+  return this->GenerateInvalidId();
 }
 
 /////////////////////////////////////////////////
@@ -418,26 +450,29 @@ Identity EntityManagementFeatures::GetShape(
   const Identity &_linkID, const std::string &_shapeName) const
 {
   const auto *linkInfo = this->ReferenceInterface<LinkInfo>(_linkID);
-  auto bodyName = mjs_getName(linkInfo->body->element);
+  if (!linkInfo->body || !linkInfo->worldInfo ||
+      !linkInfo->worldInfo->mjSpecObj)
+  {
+    return this->GenerateInvalidId();
+  }
+  const char *bodyName = mjs_getString(mjs_getName(linkInfo->body->element));
   if (!bodyName)
   {
     return this->GenerateInvalidId();
   }
   const auto *child = mjs_asGeom(mjs_findElement(linkInfo->worldInfo->mjSpecObj,
-      mjOBJ_GEOM, JoinNames(*bodyName, _shapeName).c_str()));
+      mjOBJ_GEOM, JoinNames(bodyName, _shapeName).c_str()));
 
   if (!child)
   {
     return this->GenerateInvalidId();
   }
 
-  auto shapeInfo = linkInfo->shapes.at(child);
-  if (!shapeInfo)
+  if (auto entry = FindByKey(linkInfo->shapes, child))
   {
-    return this->GenerateInvalidId();
+    return this->GenerateIdentity(entry->first, entry->second);
   }
-
-  return this->GenerateIdentity(shapeInfo->entityId, shapeInfo);
+  return this->GenerateInvalidId();
 }
 
 /////////////////////////////////////////////////
@@ -594,7 +629,11 @@ bool EntityManagementFeatures::RemoveModelByIndex(
 bool EntityManagementFeatures::RemoveModelByName(
     const Identity &_worldID, const std::string &_modelName)
 {
-  const std::size_t modelId = this->GetModel(_worldID, _modelName);
+  const Identity modelId = this->GetModel(_worldID, _modelName);
+  if (!modelId)
+  {
+    return false;
+  }
   return this->RemoveModelImpl(_worldID.id, modelId);
 }
 
@@ -633,13 +672,19 @@ bool EntityManagementFeatures::RemoveNestedModelByName(
 bool EntityManagementFeatures::RemoveModelImpl(const std::size_t _worldID,
                                                const std::size_t _modelID)
 {
-  auto worldInfo = this->worlds.at(_worldID);
-  if (!worldInfo || !worldInfo->models.HasEntity(_modelID))
+  auto worldOpt = this->worlds.MaybeAt(_worldID);
+  if (!worldOpt || !*worldOpt)
+  {
+    return false;
+  }
+  auto worldInfo = *worldOpt;
+  auto modelOpt = worldInfo->models.MaybeAt(_modelID);
+  if (!modelOpt || !*modelOpt)
   {
     return false;
   }
 
-  auto modelInfo = worldInfo->models.at(_modelID);
+  auto modelInfo = *modelOpt;
   const std::string scopedName =
       this->JoinNames(worldInfo->name, modelInfo->name);
 

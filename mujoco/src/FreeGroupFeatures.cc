@@ -83,9 +83,12 @@ Identity FreeGroupFeatures::FindFreeGroupForModel(
   {
     return _modelID;
   }
-  return this->GenerateIdentity(
-      canonical->entityId,
-      canonical->worldInfo->models.at(canonical->entityId));
+  if (auto model = canonical->worldInfo->models.MaybeAt(canonical->entityId);
+      model && *model)
+  {
+    return this->GenerateIdentity(canonical->entityId, *model);
+  }
+  return this->GenerateInvalidId();
 }
 
 /////////////////////////////////////////////////
@@ -101,9 +104,13 @@ Identity FreeGroupFeatures::FindFreeGroupForLink(
   {
     if (const auto *canonical = FindCanonicalFreeGroupModel(modelInfo))
     {
-      return this->GenerateIdentity(
-          canonical->entityId,
-          canonical->worldInfo->models.at(canonical->entityId));
+      if (auto model =
+              canonical->worldInfo->models.MaybeAt(canonical->entityId);
+          model && *model)
+      {
+        return this->GenerateIdentity(canonical->entityId, *model);
+      }
+      return this->GenerateInvalidId();
     }
   }
   return this->GenerateInvalidId();
@@ -115,12 +122,21 @@ Identity FreeGroupFeatures::GetFreeGroupRootLink(const Identity &_groupID) const
   // TODO(azeey) This assumes the freegroup encompasses the entire model. Handle
   // the case where there could be multiple free groups within a model
   const auto *modelInfo = this->ReferenceInterface<ModelInfo>(_groupID);
-  auto linkInfo = modelInfo->links.at(modelInfo->body);
-  if (!linkInfo)
+  if (!modelInfo || !modelInfo->body)
   {
     return this->GenerateInvalidId();
   }
-  return this->GenerateIdentity(linkInfo->entityId, linkInfo);
+  auto idIt = modelInfo->links.objectToID.find(modelInfo->body);
+  if (idIt == modelInfo->links.objectToID.end())
+  {
+    return this->GenerateInvalidId();
+  }
+  if (auto linkInfo = modelInfo->links.MaybeAt(idIt->second);
+      linkInfo && *linkInfo)
+  {
+    return this->GenerateIdentity((*linkInfo)->entityId, *linkInfo);
+  }
+  return this->GenerateInvalidId();
 }
 
 /////////////////////////////////////////////////
