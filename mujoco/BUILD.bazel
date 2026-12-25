@@ -80,6 +80,28 @@ gz_physics_plugin_libraries(
 )
 
 cc_test(
+    name = "mujoco_EntityManagementFeatures_TEST",
+    srcs = [
+        "src/EntityManagementFeatures_TEST.cc",
+    ],
+    data = [
+        "//mujoco:libgz-physics-mujoco-plugin.so",
+    ],
+    env = {
+        "GZ_BAZEL": "1",
+    },
+    deps = [
+        "//:gz-physics",
+        "//:sdf",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@gz-plugin//:core",
+        "@gz-plugin//:loader",
+        "@sdformat",
+    ],
+)
+
+cc_test(
     name = "mujoco_SDFFeatures_TEST",
     srcs = [
         "src/Base.hh",
