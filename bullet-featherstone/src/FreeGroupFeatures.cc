@@ -67,7 +67,9 @@ void enforceFixedConstraint(
       childBaseTf.inverse() * childLinkTf;
   btTransform newChildBaseTf =
       expectedChildLinkTf * childBaseToLink.inverse();
-  child->setBaseWorldTransform(newChildBaseTf);
+  // All multibodies are created as GzMultiBody in SDFFeatures.
+  static_cast<GzMultiBody *>(child)->SetBaseWorldTransform(
+      newChildBaseTf);
   for (const auto &joint : _allJoints)
   {
     if (joint.second->fixedConstraint)

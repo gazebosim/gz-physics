@@ -150,6 +150,9 @@ class GzMultiBody: public btMultiBody
   /// queries after setting the transform are accurate.
   public: void SetBaseWorldTransform(const btTransform &_pose);
   private: using btMultiBody::setBaseWorldTransform;
+  private: using btMultiBody::setBasePos;
+  private: using btMultiBody::setWorldToBaseRot;
+  private: using btMultiBody::stepPositionsMultiDof;
 
   /// \brief Update collision transforms if `needsCollisionTransformsUpdate` is
   /// set and reset the flag.
@@ -183,7 +186,26 @@ class GzMultiBody: public btMultiBody
   /// SetBaseLinkFrameVelocity.
   public: const Eigen::Vector3d &GetBaseLinkFrameAngularVelocity() const;
 
+  /// \brief Mark cached link world transforms dirty so they are
+  /// recomputed on the next query.
+  public: void MarkForwardKinematicsDirty();
+
+  /// \brief Return the world transform of link _linkIndex's inertia
+  /// frame, recomputing all link transforms in one O(L) top-down pass
+  /// when dirty.
+  /// \param[in] _linkIndex Link index in the btMultiBody.
+  /// \return World transform of the link inertia frame.
+  public: const btTransform &GetLinkWorldTransform(
+      int _linkIndex) const;
+
+  /// \brief Recompute cachedLinkWorldTfs in one O(L) top-down pass
+  /// when forwardKinematicsDirty is set.
+  private: void UpdateForwardKinematicsIfNeeded() const;
+
   private: bool needsCollisionTransformsUpdate = false;
+  private: mutable bool forwardKinematicsDirty = true;
+  private: mutable std::vector<btTransform> cachedLinkWorldTfs;
+  private: mutable std::vector<btQuaternion> cachedLinkWorldRots;
 
   /// \brief World linear velocity of the root link frame.
   private: Eigen::Vector3d baseLinkFrameLinVel = Eigen::Vector3d::Zero();
@@ -440,19 +462,15 @@ inline Eigen::Isometry3d convert(const btTransform& tf)
 {
   Eigen::Isometry3d output;
   output.translation() = convert(tf.getOrigin());
-  output.linear() = convert(btMatrix3x3(tf.getRotation()));
+  output.linear() = convert(tf.getBasis());
   return output;
 }
 
-inline btTransform GetWorldTransformOfLinkInertiaFrame(
-    const btMultiBody &body,
+inline const btTransform &GetWorldTransformOfLinkInertiaFrame(
+    const GzMultiBody &body,
     const int linkIndexInModel)
 {
-  const auto p = body.localPosToWorld(
-    linkIndexInModel, btVector3(0, 0, 0));
-  const auto rot = body.localFrameToWorld(
-    linkIndexInModel, btMatrix3x3::getIdentity());
-  return btTransform(rot, p);
+  return body.GetLinkWorldTransform(linkIndexInModel);
 }
 
 inline Eigen::Isometry3d GetWorldTransformOfLink(

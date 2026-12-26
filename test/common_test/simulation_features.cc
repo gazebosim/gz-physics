@@ -27,6 +27,7 @@
 #include <gz/common/Console.hh>
 #include <gz/plugin/Loader.hh>
 
+#include <gz/math/Pose3.hh>
 #include <gz/math/eigen3/Conversions.hh>
 
 #include "test/TestLibLoader.hh"
@@ -55,7 +56,9 @@
 
 #include <gz/physics/ConstructEmpty.hh>
 #include <gz/physics/FindFeatures.hh>
+#include <gz/physics/FixedJoint.hh>
 #include <gz/physics/ForwardStep.hh>
+#include <gz/physics/FrameSemantics.hh>
 #include <gz/physics/GetEntities.hh>
 #include <gz/physics/RequestEngine.hh>
 #include <gz/physics/World.hh>
@@ -2636,6 +2639,296 @@ TYPED_TEST(SimulationFeaturesBatchRayIntersectionTest,
           << "ray index " << i << " hit mismatch";
       }
     }
+  }
+}
+
+
+// Features needed to validate articulated forward kinematics pose updates
+// across spawn, base teleports, joint position updates, stepping, and
+// detachable fixed constraints.
+struct FeaturesForwardKinematics : gz::physics::FeatureList<
+  gz::physics::sdf::ConstructSdfWorld,
+  gz::physics::ForwardStep,
+  gz::physics::LinkFrameSemantics,
+  gz::physics::GetEntities,
+  gz::physics::FindFreeGroupFeature,
+  gz::physics::SetFreeGroupWorldPose,
+  gz::physics::SetBasicJointState,
+  gz::physics::AttachFixedJointFeature,
+  gz::physics::SetJointTransformFromParentFeature
+> {};
+
+template <class T>
+class SimulationFeaturesForwardKinematicsTest :
+  public SimulationFeaturesTest<T> {};
+using SimulationFeaturesForwardKinematicsTestTypes =
+    ::testing::Types<FeaturesForwardKinematics>;
+TYPED_TEST_SUITE(SimulationFeaturesForwardKinematicsTest,
+                 SimulationFeaturesForwardKinematicsTestTypes);
+
+/////////////////////////////////////////////////
+TYPED_TEST(SimulationFeaturesForwardKinematicsTest,
+           ArticulatedChainPoseUpdates)
+{
+  const std::string sdfStr = R"(
+<sdf version="1.8">
+  <world name="fk_world">
+    <gravity>0 0 -9.81</gravity>
+    <model name="chain">
+      <pose>1 2 3 0 0 1.5707963267948966</pose>
+      <link name="link0">
+        <pose>0 0 0 0 0 0</pose>
+        <inertial>
+          <pose>0.1 -0.05 0.02 0.2 0.3 0.4</pose>
+          <mass>1.0</mass>
+          <inertia>
+            <ixx>0.1</ixx><iyy>0.1</iyy><izz>0.1</izz>
+          </inertia>
+        </inertial>
+      </link>
+      <link name="link1">
+        <pose>1 0 0 0 0 0</pose>
+        <inertial>
+          <pose>0.05 0.1 -0.03 0.1 -0.2 0.3</pose>
+          <mass>1.0</mass>
+          <inertia>
+            <ixx>0.1</ixx><iyy>0.1</iyy><izz>0.1</izz>
+          </inertia>
+        </inertial>
+      </link>
+      <joint name="j1" type="revolute">
+        <parent>link0</parent>
+        <child>link1</child>
+        <axis><xyz>0 0 1</xyz></axis>
+      </joint>
+      <link name="link2">
+        <pose>2 0 0 0 0 0</pose>
+        <inertial>
+          <pose>-0.04 0.06 0.05 -0.3 0.1 0.2</pose>
+          <mass>1.0</mass>
+          <inertia>
+            <ixx>0.1</ixx><iyy>0.1</iyy><izz>0.1</izz>
+          </inertia>
+        </inertial>
+      </link>
+      <joint name="j2" type="prismatic">
+        <parent>link1</parent>
+        <child>link2</child>
+        <axis><xyz>1 0 0</xyz></axis>
+      </joint>
+      <link name="link3">
+        <pose>3 0 0 0 0 0</pose>
+        <inertial>
+          <pose>0.02 -0.03 0.04 0.4 -0.1 -0.2</pose>
+          <mass>1.0</mass>
+          <inertia>
+            <ixx>0.1</ixx><iyy>0.1</iyy><izz>0.1</izz>
+          </inertia>
+        </inertial>
+      </link>
+      <joint name="j3" type="fixed">
+        <parent>link2</parent>
+        <child>link3</child>
+      </joint>
+    </model>
+  </world>
+</sdf>)";
+
+  for (const std::string &name : this->pluginNames)
+  {
+    gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
+    auto engine =
+        gz::physics::RequestEngine3d<FeaturesForwardKinematics>::From(plugin);
+    ASSERT_NE(nullptr, engine);
+
+    sdf::Root root;
+    const sdf::Errors errors = root.LoadSdfString(sdfStr);
+    ASSERT_TRUE(errors.empty());
+    auto world = engine->ConstructWorld(*root.WorldByIndex(0));
+    ASSERT_NE(nullptr, world);
+
+    auto model = world->GetModel("chain");
+    ASSERT_NE(nullptr, model);
+    auto l0 = model->GetLink("link0");
+    auto l1 = model->GetLink("link1");
+    auto l2 = model->GetLink("link2");
+    auto l3 = model->GetLink("link3");
+    auto j1 = model->GetJoint("j1");
+    auto j2 = model->GetJoint("j2");
+    ASSERT_NE(nullptr, l0);
+    ASSERT_NE(nullptr, l1);
+    ASSERT_NE(nullptr, l2);
+    ASSERT_NE(nullptr, l3);
+    ASSERT_NE(nullptr, j1);
+    ASSERT_NE(nullptr, j2);
+
+    auto expectPos = [](const auto &_link, const Eigen::Vector3d &_exp)
+    {
+      const Eigen::Vector3d pos =
+          _link->FrameDataRelativeToWorld().pose.translation();
+      EXPECT_PRED_FORMAT2(AssertVectorApprox(1e-4), _exp, pos);
+    };
+
+    // 1. Initial spawn before step 0 (yaw +pi/2 maps +X to +Y).
+    expectPos(l0, Eigen::Vector3d(1, 2, 3));
+    expectPos(l1, Eigen::Vector3d(1, 3, 3));
+    expectPos(l2, Eigen::Vector3d(1, 4, 3));
+    expectPos(l3, Eigen::Vector3d(1, 5, 3));
+
+    // 2. Teleport base without stepping -> all child links must update.
+    auto fg = model->FindFreeGroup();
+    ASSERT_NE(nullptr, fg);
+    fg->SetWorldPose(gz::math::eigen3::convert(
+        gz::math::Pose3d(4, -1, 5, 0, 0, 0)));
+    expectPos(l0, Eigen::Vector3d(4, -1, 5));
+    expectPos(l1, Eigen::Vector3d(5, -1, 5));
+    expectPos(l2, Eigen::Vector3d(6, -1, 5));
+    expectPos(l3, Eigen::Vector3d(7, -1, 5));
+
+    // 3. Move revolute + prismatic joints without stepping -> downstream
+    //    links must update immediately.
+    j1->SetPosition(0, GZ_PI * 0.5);
+    j2->SetPosition(0, 0.5);
+    expectPos(l0, Eigen::Vector3d(4, -1, 5));
+    expectPos(l1, Eigen::Vector3d(5, -1, 5));
+    expectPos(l2, Eigen::Vector3d(5, 0.5, 5));
+    expectPos(l3, Eigen::Vector3d(5, 1.5, 5));
+
+    // 4. Step forward -> WorldPoses, ChangedWorldPoses, and
+    //    FrameDataRelativeToWorld must update and agree.
+    gz::physics::ForwardStep::Input input;
+    gz::physics::ForwardStep::State state;
+    gz::physics::ForwardStep::Output output;
+    for (int step = 0; step < 10; ++step)
+    {
+      if (step == 9)
+        output.ResetQueries();
+      world->Step(output, state, input);
+    }
+
+    const auto &worldPoses = output.Get<gz::physics::WorldPoses>().entries;
+    const auto &changedPoses =
+        output.Get<gz::physics::ChangedWorldPoses>().entries;
+    EXPECT_EQ(4u, worldPoses.size());
+    EXPECT_EQ(4u, changedPoses.size());
+
+    std::unordered_map<std::size_t, gz::math::Pose3d> poseById;
+    for (const auto &entry : worldPoses)
+      poseById[entry.body] = entry.pose;
+
+    for (const auto &link : {l0, l1, l2, l3})
+    {
+      const auto fd = link->FrameDataRelativeToWorld();
+      EXPECT_LT(fd.pose.translation().z(), 5.0 - 1e-4);
+      const auto it = poseById.find(link->EntityID());
+      ASSERT_NE(poseById.end(), it);
+      const Eigen::Isometry3d outPose = gz::math::eigen3::convert(it->second);
+      EXPECT_PRED_FORMAT2(
+          AssertVectorApprox(1e-4), fd.pose.translation(),
+          outPose.translation());
+      EXPECT_TRUE(fd.pose.linear().isApprox(outPose.linear(), 1e-4));
+    }
+  }
+}
+
+/////////////////////////////////////////////////
+TYPED_TEST(SimulationFeaturesForwardKinematicsTest,
+           DetachableFixedJointParentMoveUpdatesChildLinks)
+{
+  const std::string sdfStr = R"(
+<sdf version="1.8">
+  <world name="fk_detach_world">
+    <gravity>0 0 0</gravity>
+    <model name="parent">
+      <pose>0 0 1 0 0 0</pose>
+      <link name="base">
+        <inertial><mass>1.0</mass></inertial>
+        <collision name="c">
+          <geometry><box><size>0.2 0.2 0.2</size></box></geometry>
+        </collision>
+      </link>
+    </model>
+    <model name="child">
+      <pose>0 0 2 0 0 0</pose>
+      <link name="child_base">
+        <inertial><mass>1.0</mass></inertial>
+        <collision name="c">
+          <geometry><box><size>0.2 0.2 0.2</size></box></geometry>
+        </collision>
+      </link>
+      <link name="child_tip">
+        <pose>1 0 0 0 0 0</pose>
+        <inertial>
+          <pose>0.1 0.05 0 0 0 0.2</pose>
+          <mass>1.0</mass>
+        </inertial>
+        <collision name="c">
+          <geometry><box><size>0.2 0.2 0.2</size></box></geometry>
+        </collision>
+      </link>
+      <joint name="child_j" type="revolute">
+        <parent>child_base</parent>
+        <child>child_tip</child>
+        <axis><xyz>0 0 1</xyz></axis>
+      </joint>
+    </model>
+  </world>
+</sdf>)";
+
+  for (const std::string &name : this->pluginNames)
+  {
+    CHECK_SUPPORTED_ENGINE(name, "bullet-featherstone")
+
+    gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
+    auto engine =
+        gz::physics::RequestEngine3d<FeaturesForwardKinematics>::From(plugin);
+    ASSERT_NE(nullptr, engine);
+
+    sdf::Root root;
+    const sdf::Errors errors = root.LoadSdfString(sdfStr);
+    ASSERT_TRUE(errors.empty());
+    auto world = engine->ConstructWorld(*root.WorldByIndex(0));
+    ASSERT_NE(nullptr, world);
+
+    auto parentModel = world->GetModel("parent");
+    auto childModel = world->GetModel("child");
+    ASSERT_NE(nullptr, parentModel);
+    ASSERT_NE(nullptr, childModel);
+    auto parentLink = parentModel->GetLink("base");
+    auto childBase = childModel->GetLink("child_base");
+    auto childTip = childModel->GetLink("child_tip");
+    ASSERT_NE(nullptr, parentLink);
+    ASSERT_NE(nullptr, childBase);
+    ASSERT_NE(nullptr, childTip);
+
+    auto fixedJoint = childBase->AttachFixedJoint(parentLink);
+    ASSERT_NE(nullptr, fixedJoint);
+    fixedJoint->SetTransformFromParent(
+        parentLink->FrameDataRelativeToWorld().pose.inverse() *
+        childBase->FrameDataRelativeToWorld().pose);
+
+    // Step once, then query child_tip to warm the FK cache.
+    gz::physics::ForwardStep::Input input;
+    gz::physics::ForwardStep::State state;
+    gz::physics::ForwardStep::Output output;
+    world->Step(output, state, input);
+
+    const Eigen::Vector3d tipBefore =
+        childTip->FrameDataRelativeToWorld().pose.translation();
+    EXPECT_PRED_FORMAT2(
+        AssertVectorApprox(1e-3), Eigen::Vector3d(1, 0, 2), tipBefore);
+
+    // Teleport parent without stepping -> enforceFixedConstraint moves child
+    // and must invalidate child's FK cache before the next query.
+    auto parentFg = parentModel->FindFreeGroup();
+    ASSERT_NE(nullptr, parentFg);
+    parentFg->SetWorldPose(gz::math::eigen3::convert(
+        gz::math::Pose3d(3, -2, 1, 0, 0, 0)));
+
+    const Eigen::Vector3d tipAfter =
+        childTip->FrameDataRelativeToWorld().pose.translation();
+    EXPECT_PRED_FORMAT2(
+        AssertVectorApprox(1e-3), Eigen::Vector3d(4, -2, 2), tipAfter);
   }
 }
 

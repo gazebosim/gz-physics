@@ -230,6 +230,7 @@ void GzMultiBody::SetJointPosForDof(
   this->setJointPosMultiDof(_jointIndex, positions);
 
   this->needsCollisionTransformsUpdate = true;
+  this->forwardKinematicsDirty = true;
 }
 
 btScalar GzMultiBody::GetJointPosForDof(int _jointIndex, std::size_t _dof)
@@ -256,6 +257,68 @@ void GzMultiBody::SetBaseWorldTransform(const btTransform &_pose)
   GZ_PROFILE("GzMultiBody::SetBaseWorldTransform");
   this->setBaseWorldTransform(_pose);
   this->needsCollisionTransformsUpdate = true;
+  this->forwardKinematicsDirty = true;
+}
+
+void GzMultiBody::MarkForwardKinematicsDirty()
+{
+  this->forwardKinematicsDirty = true;
+}
+
+const btTransform &GzMultiBody::GetLinkWorldTransform(
+    int _linkIndex) const
+{
+  this->UpdateForwardKinematicsIfNeeded();
+  return this->cachedLinkWorldTfs[static_cast<std::size_t>(_linkIndex)];
+}
+
+void GzMultiBody::UpdateForwardKinematicsIfNeeded() const
+{
+  if (!this->forwardKinematicsDirty)
+    return;
+
+  GZ_PROFILE("GzMultiBody::UpdateForwardKinematicsIfNeeded");
+  const int numLinks = this->getNumLinks();
+  this->cachedLinkWorldTfs.resize(static_cast<std::size_t>(numLinks));
+  this->cachedLinkWorldRots.resize(static_cast<std::size_t>(numLinks));
+
+  const btQuaternion baseRot = this->getWorldToBaseRot().inverse();
+  const btVector3 &baseOrigin = this->getBasePos();
+
+  for (int i = 0; i < numLinks; ++i)
+  {
+    const int parent = this->getParent(i);
+    if (parent < i)
+    {
+      const btQuaternion &parentRot = (parent < 0)
+          ? baseRot
+          : this->cachedLinkWorldRots[static_cast<std::size_t>(parent)];
+      const btVector3 &parentPos = (parent < 0)
+          ? baseOrigin
+          : this->cachedLinkWorldTfs[static_cast<std::size_t>(parent)]
+                .getOrigin();
+      const btQuaternion linkRot =
+          parentRot * this->getParentToLocalRot(i).inverse();
+      const btVector3 linkPos =
+          parentPos + quatRotate(linkRot, this->getRVector(i));
+      this->cachedLinkWorldRots[static_cast<std::size_t>(i)] = linkRot;
+      this->cachedLinkWorldTfs[static_cast<std::size_t>(i)] =
+          btTransform(linkRot, linkPos);
+    }
+    else
+    {
+      const btVector3 p = this->localPosToWorld(i, btVector3(0, 0, 0));
+      const btMatrix3x3 rot =
+          this->localFrameToWorld(i, btMatrix3x3::getIdentity());
+      this->cachedLinkWorldTfs[static_cast<std::size_t>(i)] =
+          btTransform(rot, p);
+      this->cachedLinkWorldRots[static_cast<std::size_t>(i)] =
+          this->cachedLinkWorldTfs[static_cast<std::size_t>(i)]
+              .getRotation();
+    }
+  }
+
+  this->forwardKinematicsDirty = false;
 }
 
 void GzMultiBody::UpdateCollisionTransformsIfNeeded()
