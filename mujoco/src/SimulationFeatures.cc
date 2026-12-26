@@ -20,6 +20,8 @@
 
 #include <mujoco/mjdata.h>
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 
 #include <gz/common/Profiler.hh>
@@ -162,7 +164,31 @@ void SimulationFeatures::UpdateVelocityServoGains(WorldInfo &_worldInfo)
       // 1-step LCP hard constraints, but can result in large forces applied to
       // the sytem.
       const double tau = kServoTimeConstantFraction * m->opt.timestep;
-      const double kv = J / tau;
+      double kv = J / tau;
+
+      if (m->jnt_actfrclimited[jointId])
+      {
+        // jnt_actfrcrange is symmetric [-maxEffort, +maxEffort] for SDF joints.
+        const double maxEffort = m->jnt_actfrcrange[2 * jointId + 1];
+        const double absErr = std::abs(d->ctrl[i] - d->qvel[dofIndex]);
+        if (maxEffort <= 0.0)
+        {
+          kv = 0.0;
+        }
+        else if (absErr > 0.0)
+        {
+          // In MuJoCo >= 3.15, mjd_actuator_vel drops the implicit velocity
+          // derivative when a joint's actuator force saturates jnt_actfrcrange.
+          // With tau = 0.05 * dt (kv = 20 * J / dt), moderate velocity errors
+          // (0.05 * dv_max <= |err| < dv_max) saturate the actuator, lose
+          // implicit damping, overshoot, and chatter around the setpoint.
+          // Capping kv so |kv * err| stays strictly below maxEffort keeps the
+          // actuator unsaturated so implicit damping stays active while still
+          // delivering ~99.9% of maxEffort during large-error transients.
+          constexpr double kEffortSafetyFactor = 0.999;
+          kv = std::min(kv, kEffortSafetyFactor * maxEffort / absErr);
+        }
+      }
 
       // Statelessly update the actuator parameters
       m->actuator_gainprm[i * mjNGAIN] = kv;

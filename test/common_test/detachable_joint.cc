@@ -17,6 +17,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -36,6 +37,7 @@
 #include <gz/physics/ForwardStep.hh>
 #include <gz/physics/FreeGroup.hh>
 #include <gz/physics/FreeJoint.hh>
+#include <gz/physics/GetContacts.hh>
 #include <gz/physics/GetEntities.hh>
 #include <gz/physics/Joint.hh>
 #include <gz/physics/RemoveEntities.hh>
@@ -292,6 +294,133 @@ TYPED_TEST(DetachableJointTest, DetachableJointHeavyPayloadWeld)
   }
 }
 
+/////////////////////////////////////////////////
+// Verify that detaching a fixed joint and re-attaching the same child link to
+// a different parent link holds the child against gravity.
+TYPED_TEST(DetachableJointTest, ReattachToDifferentParent)
+{
+  for (const std::string &name : this->pluginNames)
+  {
+    std::cout << "Testing plugin: " << name << std::endl;
+    gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
+
+    auto engine = gz::physics::RequestEngine3d<TypeParam>::From(plugin);
+    ASSERT_NE(nullptr, engine);
+
+    const std::string worldStr = R"(
+    <sdf version="1.9">
+      <world name="reattach_different_parent_world">
+        <model name="ground_plane">
+          <static>true</static>
+          <link name="ground_link">
+            <collision name="ground_collision">
+              <geometry>
+                <plane>
+                  <normal>0 0 1</normal>
+                  <size>20 20</size>
+                </plane>
+              </geometry>
+            </collision>
+          </link>
+        </model>
+        <model name="parent1">
+          <pose>-2 0 0.5 0 0 0</pose>
+          <link name="parent1_link">
+            <inertial>
+              <mass>100.0</mass>
+              <inertia><ixx>10</ixx><iyy>10</iyy><izz>10</izz></inertia>
+            </inertial>
+            <collision name="parent1_collision">
+              <geometry><box><size>2 2 1</size></box></geometry>
+            </collision>
+          </link>
+        </model>
+        <model name="parent2">
+          <pose>2 0 0.5 0 0 0</pose>
+          <link name="parent2_link">
+            <inertial>
+              <mass>100.0</mass>
+              <inertia><ixx>10</ixx><iyy>10</iyy><izz>10</izz></inertia>
+            </inertial>
+            <collision name="parent2_collision">
+              <geometry><box><size>2 2 1</size></box></geometry>
+            </collision>
+          </link>
+        </model>
+        <model name="child">
+          <pose>0 0 1.5 0 0 0</pose>
+          <link name="child_link">
+            <inertial>
+              <mass>1.0</mass>
+              <inertia><ixx>0.1</ixx><iyy>0.1</iyy><izz>0.1</izz></inertia>
+            </inertial>
+            <collision name="child_collision">
+              <geometry><sphere><radius>0.1</radius></sphere></geometry>
+            </collision>
+          </link>
+        </model>
+      </world>
+    </sdf>)";
+
+    sdf::Root root;
+    const sdf::Errors errors = root.LoadSdfString(worldStr);
+    ASSERT_TRUE(errors.empty()) << errors;
+
+    auto world = engine->ConstructWorld(*root.WorldByIndex(0));
+    ASSERT_NE(nullptr, world);
+
+    auto parent1 = world->GetModel("parent1")->GetLink("parent1_link");
+    auto parent2 = world->GetModel("parent2")->GetLink("parent2_link");
+    auto child = world->GetModel("child")->GetLink("child_link");
+    ASSERT_TRUE(parent1 && parent2 && child);
+
+    gz::physics::ForwardStep::Output output;
+    gz::physics::ForwardStep::State state;
+    gz::physics::ForwardStep::Input input;
+
+    // 1. Attach child to parent1 and verify it is held against gravity.
+    const auto poseP1C =
+        parent1->FrameDataRelativeToWorld().pose.inverse() *
+        child->FrameDataRelativeToWorld().pose;
+    auto joint1 = child->AttachFixedJoint(parent1);
+    ASSERT_NE(nullptr, joint1);
+    joint1->SetTransformFromParent(poseP1C);
+
+    for (std::size_t i = 0; i < 100; ++i)
+      world->Step(output, state, input);
+
+    EXPECT_NEAR(1.5, child->FrameDataRelativeToWorld().pose.translation().z(),
+                2e-2);
+
+    // 2. Detach and verify child falls.
+    joint1->Detach();
+    for (std::size_t i = 0; i < 100; ++i)
+      world->Step(output, state, input);
+
+    const auto poseAfterFall = child->FrameDataRelativeToWorld().pose;
+    EXPECT_LT(poseAfterFall.translation().z(), 1.47);
+
+    // 3. Re-attach child to a different parent (parent2) and verify it holds
+    // instead of continuing to fall under gravity.
+    const auto poseP2C =
+        parent2->FrameDataRelativeToWorld().pose.inverse() * poseAfterFall;
+    auto joint2 = child->AttachFixedJoint(parent2);
+    ASSERT_NE(nullptr, joint2);
+    joint2->SetTransformFromParent(poseP2C);
+
+    for (std::size_t i = 0; i < 200; ++i)
+      world->Step(output, state, input);
+
+    const auto poseFinal = child->FrameDataRelativeToWorld().pose;
+    EXPECT_NEAR(poseAfterFall.translation().x(), poseFinal.translation().x(),
+                2e-2);
+    EXPECT_NEAR(poseAfterFall.translation().y(), poseFinal.translation().y(),
+                2e-2);
+    EXPECT_NEAR(poseAfterFall.translation().z(), poseFinal.translation().z(),
+                2e-2);
+  }
+}
+
 
 struct DetachableJointResetFeatureList: gz::physics::FeatureList<
     DetachableJointFeatureList,
@@ -534,6 +663,193 @@ static std::string removeModelWorld(const std::string &_staticModel,
           nested) +
       removeModelSdf("child", "link", 2.0, _staticModel == "child") +
       "</world></sdf>";
+}
+
+struct DetachableJointContactFeatures : gz::physics::FeatureList<
+    DetachableJointResetFeatureList,
+    gz::physics::GetContactsFromLastStepFeature,
+    gz::physics::GetNestedModelFromModel
+> {};
+
+template <class T>
+using DetachableJointContactTest = DetachableJointRemoveModelTest<T>;
+using DetachableJointContactTypes =
+    ::testing::Types<DetachableJointContactFeatures>;
+TYPED_TEST_SUITE(DetachableJointContactTest, DetachableJointContactTypes);
+
+/////////////////////////////////////////////////
+// Which link of the child model is attached to the parent. The finger always
+// touches the root link of the child model.
+enum class AttachedLink
+{
+  // The root link, which is also the link that the finger touches
+  kRoot,
+  // Another link of the child model
+  kOther,
+  // A link of a model nested in the child model
+  kNested,
+  // A link of a separate model, which holds the child model through a chain of
+  // two more fixed joints
+  kSeparate
+};
+
+/////////////////////////////////////////////////
+// Turn a parent and child that are attached by a fixed joint while a finger
+// touches the child, then detach the joint and check the contact normals.
+template <class Test, class T>
+void testContactNormalsAfterDetach(Test *_test, AttachedLink _attachedLink)
+{
+  for (const std::string &name : _test->pluginNames)
+  {
+    CHECK_SUPPORTED_ENGINE(name, "bullet-featherstone")
+
+    // The attached link is offset along Y, so that it only moves with the
+    // touched link and is not in contact with anything itself.
+    const std::string attachedLink =
+        "<link name='attached'>" +
+        std::string(_attachedLink == AttachedLink::kOther ?
+            "<pose>0 0.5 0 0 0 0</pose>" : "") +
+        "  <inertial><mass>1.0</mass>"
+        "    <inertia><ixx>0.1</ixx><iyy>0.1</iyy><izz>0.1</izz></inertia>"
+        "  </inertial>"
+        "  <collision name='collision'>"
+        "    <geometry><box><size>0.2 0.2 0.2</size></box></geometry>"
+        "  </collision>"
+        "</link>";
+    std::string extra;
+    if (_attachedLink == AttachedLink::kOther)
+    {
+      extra = attachedLink +
+          "<joint name='fixed' type='fixed'>"
+          "  <parent>link</parent><child>attached</child>"
+          "</joint>";
+    }
+    else if (_attachedLink == AttachedLink::kNested)
+    {
+      extra = "<model name='nested'><pose>0 0.5 0 0 0 0</pose>" +
+          attachedLink + "</model>"
+          "<joint name='fixed' type='fixed'>"
+          "  <parent>link</parent><child>nested::attached</child>"
+          "</joint>";
+    }
+    std::string separate;
+    if (_attachedLink == AttachedLink::kSeparate)
+    {
+      separate = "<model name='middle'><pose>0 0.5 0 0 0 0</pose>" +
+          attachedLink + "</model>"
+          "<model name='separate'><pose>0 1 0 0 0 0</pose>" +
+          attachedLink + "</model>";
+    }
+
+    // The 0.2 m child and finger boxes overlap by 0.1 mm along Z.
+    // The finger is separate because the fixed joint disables collisions
+    // between the parent and child.
+    const std::string sdf =
+        "<sdf version='1.9'><world name='release'><gravity>0 0 0</gravity>" +
+        removeModelSdf("parent", "link", 0.4, false) +
+        removeModelSdf("child", "link", 0, false, extra) +
+        removeModelSdf("finger", "link", -0.1999, false) + separate +
+        "</world></sdf>";
+    gz::physics::EnginePtr<gz::physics::FeaturePolicy3d, T> engine;
+    gz::physics::WorldPtr<gz::physics::FeaturePolicy3d, T> world;
+    ASSERT_NO_FATAL_FAILURE(_test->ConstructWorld(name, sdf, engine, world));
+
+    // The order of the colliders determines the sign of the normal.
+    const auto checkNormals = [&](const Eigen::Vector3d &_axis)
+    {
+      const auto contacts = world->GetContactsFromLastStep();
+      ASSERT_FALSE(contacts.empty());
+      for (const auto &contact : contacts)
+      {
+        const auto *data = contact.template Query<
+            typename gz::physics::World3d<T>::ExtraContactData>();
+        ASSERT_NE(nullptr, data);
+        EXPECT_GT(std::abs(data->normal.dot(_axis)), 0.99);
+      }
+    };
+
+    auto parent = world->GetModel("parent");
+    auto childModel = world->GetModel("child");
+    ASSERT_NE(nullptr, childModel);
+    auto child = childModel->GetLink(
+        _attachedLink == AttachedLink::kOther ? "attached" : "link");
+    if (_attachedLink == AttachedLink::kNested)
+    {
+      auto nested = childModel->GetNestedModel("nested");
+      ASSERT_NE(nullptr, nested);
+      child = nested->GetLink("attached");
+    }
+    double attachedY = _attachedLink == AttachedLink::kRoot ? 0 : 0.5;
+    if (_attachedLink == AttachedLink::kSeparate)
+    {
+      auto middle = world->GetModel("middle")->GetLink("attached");
+      auto separateLink = world->GetModel("separate")->GetLink("attached");
+      const Eigen::Isometry3d offset(Eigen::Translation3d(0, -0.5, 0));
+      auto middleJoint = middle->AttachFixedJoint(separateLink);
+      ASSERT_NE(nullptr, middleJoint);
+      middleJoint->SetTransformFromParent(offset);
+      auto childJoint = child->AttachFixedJoint(middle);
+      ASSERT_NE(nullptr, childJoint);
+      childJoint->SetTransformFromParent(offset);
+      child = separateLink;
+      attachedY = 1;
+    }
+    ASSERT_NE(nullptr, child);
+    auto finger = world->GetModel("finger")->FindFreeGroup();
+    ASSERT_NE(nullptr, finger);
+    auto group = parent->FindFreeGroup();
+    ASSERT_NE(nullptr, group);
+    auto joint = child->AttachFixedJoint(parent->GetLink("link"));
+    ASSERT_NE(nullptr, joint);
+    joint->SetTransformFromParent(
+        Eigen::Isometry3d(Eigen::Translation3d(0, attachedY, -0.4)));
+    _test->Step(world, 1);
+    ASSERT_NO_FATAL_FAILURE(checkNormals(Eigen::Vector3d::UnitZ()));
+
+    // Turn the assembly from Z to X. Step once to propagate the parent's
+    // pose to the attached child's collider before moving the finger.
+    const Eigen::AngleAxisd turn(GZ_PI_2, Eigen::Vector3d::UnitY());
+    group->SetWorldPose(Eigen::Translation3d(0.4, 0, 0) * turn);
+    _test->Step(world, 1);
+
+    // Tilt the finger slightly so only one edge touches. The other edge
+    // can retain cached contacts with the original Z normals.
+    finger->SetWorldPose(Eigen::Translation3d(-0.2, 0, 0) *
+        Eigen::AngleAxisd(GZ_PI_2 + 0.01, Eigen::Vector3d::UnitY()));
+    _test->Step(world, 1);
+    joint->Detach();
+    _test->Step(world, 1);
+
+    checkNormals(Eigen::Vector3d::UnitX());
+  }
+}
+
+/////////////////////////////////////////////////
+TYPED_TEST(DetachableJointContactTest, ContactNormalsAfterDetach)
+{
+  testContactNormalsAfterDetach<TestFixture, TypeParam>(
+      this, AttachedLink::kRoot);
+}
+
+/////////////////////////////////////////////////
+TYPED_TEST(DetachableJointContactTest, ContactNormalsAfterDetachOtherLink)
+{
+  testContactNormalsAfterDetach<TestFixture, TypeParam>(
+      this, AttachedLink::kOther);
+}
+
+/////////////////////////////////////////////////
+TYPED_TEST(DetachableJointContactTest, ContactNormalsAfterDetachNestedLink)
+{
+  testContactNormalsAfterDetach<TestFixture, TypeParam>(
+      this, AttachedLink::kNested);
+}
+
+/////////////////////////////////////////////////
+TYPED_TEST(DetachableJointContactTest, ContactNormalsAfterDetachSeparateModel)
+{
+  testContactNormalsAfterDetach<TestFixture, TypeParam>(
+      this, AttachedLink::kSeparate);
 }
 
 // Number of steps (1 ms each) to hold the joint before removing a model.
