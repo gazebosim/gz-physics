@@ -644,6 +644,16 @@ void SimulationFeatures::WorldForwardStep(
   worldInfo->world->stepSimulation(static_cast<btScalar>(stepSize), 1,
                                    static_cast<btScalar>(stepSize));
 
+  // All multibodies are created as GzMultiBody in SDFFeatures.
+  for (int i = 0; i < worldInfo->world->getNumMultibodies(); ++i)
+  {
+    if (auto *body = static_cast<GzMultiBody *>(
+            worldInfo->world->getMultiBody(i)))
+    {
+      body->MarkForwardKinematicsDirty();
+    }
+  }
+
 #if BT_BULLET_VERSION >= 307
   // In Featherstone's spatial algebra, setting the base spatial acceleration
   // to zero (for a kinematic base) yields a classical world-frame linear
