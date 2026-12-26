@@ -17,6 +17,8 @@
 
 #include "Base.hh"
 
+#include <cstring>
+
 #include <gz/common/Console.hh>
 #include <gz/physics/Implements.hh>
 #include <sdf/Types.hh>
@@ -212,6 +214,17 @@ bool Base::RecompileSpec(WorldInfo &_worldInfo) const
   }
 
   resolveJointIndices(_worldInfo);
+
+  // Since MuJoCo 3.14, mj_recompile preserves mjData::eq_active rather than
+  // copying from mjModel::eq_active0. Sync from the recompiled model so that
+  // spec-level equality activations/deactivations always take effect.
+  if (_worldInfo.mjModelObj->neq > 0)
+  {
+    std::memcpy(_worldInfo.mjDataObj->eq_active,
+                _worldInfo.mjModelObj->eq_active0,
+                static_cast<std::size_t>(_worldInfo.mjModelObj->neq) *
+                    sizeof(mjtByte));
+  }
 
   _worldInfo.UpdateWeldExclusions();
 

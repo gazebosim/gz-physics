@@ -16,12 +16,14 @@
  */
 
 #include <gtest/gtest.h>
+#include <limits>
 #include <set>
 #include <sstream>
 
 #include <gz/common/Console.hh>
 #include <gz/physics/ForwardStep.hh>
 #include <gz/physics/GetEntities.hh>
+#include <gz/physics/Joint.hh>
 #include <gz/physics/RemoveEntities.hh>
 #include <gz/physics/RequestEngine.hh>
 #include <gz/physics/sdf/ConstructCollision.hh>
@@ -44,11 +46,15 @@ using namespace gz;
 
 struct TestFeatureList : physics::FeatureList<
     physics::ForwardStep,
+    physics::GetBasicJointState,
     physics::GetEngineInfo,
+    physics::GetJointFromModel,
     physics::GetWorldFromEngine,
     physics::GetModelFromWorld,
     physics::GetLinkFromModel,
     physics::GetShapeFromLink,
+    physics::SetJointVelocityCommandFeature,
+    physics::SetJointVelocityLimitsFeature,
     physics::sdf::ConstructSdfModel,
     physics::sdf::ConstructSdfWorld,
     physics::sdf::ConstructSdfNestedModel,
@@ -1364,6 +1370,132 @@ TEST_P(SDFFeatures_TEST, MissingMeshFile)
   physics::ForwardStep::State state;
   physics::ForwardStep::Input input;
   world->Step(output, state, input);
+}
+
+/////////////////////////////////////////////////
+TEST_P(SDFFeatures_TEST, JointVelocityLimits)
+{
+  const std::string worldStr = R"(
+  <sdf version="1.7">
+    <world name="joint_velocity_limits">
+      <gravity>0 0 0</gravity>
+      <model name="m1">
+        <link name="base"><inertial><mass>10.0</mass></inertial></link>
+        <link name="rev_link">
+          <pose>1 0 0 0 0 0</pose>
+          <inertial><mass>1.0</mass></inertial>
+        </link>
+        <link name="univ_link">
+          <pose>-1 0 0 0 0 0</pose>
+          <inertial><mass>1.0</mass></inertial>
+        </link>
+        <joint name="base_fixed" type="fixed">
+          <parent>world</parent>
+          <child>base</child>
+        </joint>
+        <joint name="rev_joint" type="revolute">
+          <parent>base</parent>
+          <child>rev_link</child>
+          <axis>
+            <xyz>0 0 1</xyz>
+            <limit><velocity>-1.0</velocity></limit>
+          </axis>
+        </joint>
+        <joint name="univ_joint" type="universal">
+          <parent>base</parent>
+          <child>univ_link</child>
+          <axis>
+            <xyz>1 0 0</xyz>
+            <limit><velocity>0.4</velocity></limit>
+          </axis>
+          <axis2>
+            <xyz>0 1 0</xyz>
+            <limit><velocity>0.8</velocity></limit>
+          </axis2>
+        </joint>
+      </model>
+    </world>
+  </sdf>)";
+
+  WorldPtr world = this->LoadWorldString(worldStr);
+  ASSERT_NE(nullptr, world);
+  auto model = world->GetModel("m1");
+  ASSERT_NE(nullptr, model);
+
+  auto revJoint = model->GetJoint("rev_joint");
+  auto univJoint = model->GetJoint("univ_joint");
+  auto baseFixed = model->GetJoint("base_fixed");
+  ASSERT_NE(nullptr, revJoint);
+  ASSERT_NE(nullptr, univJoint);
+  ASSERT_NE(nullptr, baseFixed);
+
+  physics::ForwardStep::Output output;
+  physics::ForwardStep::State state;
+  physics::ForwardStep::Input input;
+
+  // Negative SDF <velocity> is unlimited; universal joint DOFs clamp
+  // independently to their respective SDF axis limits.
+  for (std::size_t i = 0; i < 50; ++i)
+  {
+    revJoint->SetVelocityCommand(0, 5.0);
+    univJoint->SetVelocityCommand(0, 2.0);
+    univJoint->SetVelocityCommand(1, -2.0);
+    world->Step(output, state, input);
+  }
+  EXPECT_NEAR(5.0, revJoint->GetVelocity(0), 1e-6);
+  EXPECT_NEAR(0.4, univJoint->GetVelocity(0), 1e-5);
+  EXPECT_NEAR(-0.8, univJoint->GetVelocity(1), 1e-5);
+
+  // Runtime per-DOF updates on universal joint affect only the target DOF.
+  univJoint->SetMaxVelocity(0, 0.2);
+  univJoint->SetMinVelocity(1, -0.3);
+  for (std::size_t i = 0; i < 50; ++i)
+  {
+    univJoint->SetVelocityCommand(0, 2.0);
+    univJoint->SetVelocityCommand(1, -2.0);
+    world->Step(output, state, input);
+  }
+  EXPECT_NEAR(0.2, univJoint->GetVelocity(0), 1e-5);
+  EXPECT_NEAR(-0.3, univJoint->GetVelocity(1), 1e-5);
+
+  // Invalid inputs (fixed joint, invalid DOF, +inf min / -inf max) are
+  // ignored without modifying active limits.
+  revJoint->SetMinVelocity(0, -0.5);
+  revJoint->SetMaxVelocity(0, 0.5);
+  common::Console::SetVerbosity(0);
+  baseFixed->SetMinVelocity(0, -1.0);
+  baseFixed->SetMaxVelocity(0, 1.0);
+  revJoint->SetMinVelocity(1, -1.0);
+  revJoint->SetMaxVelocity(1, 1.0);
+  revJoint->SetMinVelocity(0, std::numeric_limits<double>::infinity());
+  revJoint->SetMaxVelocity(0, -std::numeric_limits<double>::infinity());
+  for (std::size_t i = 0; i < 50; ++i)
+  {
+    revJoint->SetVelocityCommand(0, 2.0);
+    world->Step(output, state, input);
+  }
+  EXPECT_NEAR(0.5, revJoint->GetVelocity(0), 1e-6);
+
+  // Inverted limits (min > max) ignore velocity commands until restored.
+  for (std::size_t i = 0; i < 50; ++i)
+  {
+    revJoint->SetVelocityCommand(0, 0.0);
+    world->Step(output, state, input);
+  }
+  revJoint->SetMinVelocity(0, 1.0);
+  revJoint->SetMaxVelocity(0, 0.5);
+  revJoint->SetVelocityCommand(0, 0.75);
+  world->Step(output, state, input);
+  EXPECT_NEAR(0.0, revJoint->GetVelocity(0), 1e-6);
+
+  revJoint->SetMaxVelocity(0, 1.5);
+  common::Console::SetVerbosity(4);
+  for (std::size_t i = 0; i < 50; ++i)
+  {
+    revJoint->SetVelocityCommand(0, 3.0);
+    world->Step(output, state, input);
+  }
+  EXPECT_NEAR(1.5, revJoint->GetVelocity(0), 1e-6);
 }
 
 INSTANTIATE_TEST_SUITE_P(LoadWorld, SDFFeatures_TEST,

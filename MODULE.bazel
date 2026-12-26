@@ -9,6 +9,7 @@ bazel_dep(name = "bullet", version = "3.26.0-rc0.bcr.1")
 bazel_dep(name = "dartsim", version = "6.13.2.bcr.3")
 bazel_dep(name = "eigen", version = "3.4.0.bcr.3")
 bazel_dep(name = "googletest", version = "1.17.0.bcr.2")
+bazel_dep(name = "mujoco", version = "4.1.0")
 bazel_dep(name = "rules_cc", version = "0.1.2")
 bazel_dep(name = "rules_license", version = "1.0.0")
 
