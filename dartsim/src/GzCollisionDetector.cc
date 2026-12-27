@@ -15,14 +15,25 @@
  *
 */
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 
+#include <dart/collision/CollisionFilter.hpp>
 #include <dart/collision/CollisionObject.hpp>
 #include <dart/collision/bullet/BulletCollisionGroup.hpp>
 #include <dart/collision/ode/OdeCollisionGroup.hpp>
+#include <dart/collision/ode/OdeCollisionObject.hpp>
+#include <dart/dynamics/BodyNode.hpp>
+#include <dart/dynamics/ShapeNode.hpp>
+#include <dart/dynamics/Skeleton.hpp>
 #include <gz/common/Console.hh>
 
 #include <BulletCollision/CollisionDispatch/btCollisionWorld.h>
@@ -150,16 +161,284 @@ std::shared_ptr<GzOdeCollisionDetector> GzOdeCollisionDetector::create()
   return std::shared_ptr<GzOdeCollisionDetector>(new GzOdeCollisionDetector());
 }
 
-class GzOdeCollisionGroup : public OdeCollisionGroup
+/// \brief An ODE collision object whose pose is not sent to ODE again when its
+/// group already did.
+class GzOdeCollisionObject : public OdeCollisionObject
 {
-  friend class GzOdeCollisionDetector;
-public:
-  /// Constructor
-  using OdeCollisionGroup::OdeCollisionGroup;
+  /// \brief Constructor
+  /// \param[in] _detector The detector that creates the object
+  /// \param[in] _shapeFrame The frame of its shape
+  /// \param[in] _posesSent True while the poses of the group being checked
+  /// have been sent. Owned by the detector.
+  public: GzOdeCollisionObject(
+      OdeCollisionDetector *_detector,
+      const dynamics::ShapeFrame *_shapeFrame,
+      const bool &_posesSent)
+    : OdeCollisionObject(_detector, _shapeFrame), posesSent(_posesSent)
+  {
+  }
 
-  using OdeCollisionGroup::getOdeSpaceId;
+  /// \brief The ODE geom of the object
+  /// \return The geom
+  public: dGeomID Geom() const
+  {
+    return this->getOdeGeomId();
+  }
+
+  /// \brief Send the pose to ODE, which marks the geom as moved
+  public: void SendPose()
+  {
+    OdeCollisionObject::updateEngineData();
+  }
+
+  // Documentation inherited
+  protected: void updateEngineData() override
+  {
+    if (!this->posesSent)
+      this->SendPose();
+  }
+
+  /// \brief True while the poses of the group being checked have been sent
+  private: const bool &posesSent;
 };
 
+/// \brief An ODE collision group that leaves out of the collision check the
+/// geoms of static models with nothing that moves near them.
+///
+/// Two static models never collide (dart::collision::BodyNodeCollisionFilter),
+/// but ODE asks the filter only after it has moved every geom and paired those
+/// whose bounding boxes overlap. In a world with many static models that is
+/// most of a step. This group keeps the bounding boxes of the static geoms,
+/// and enables in ODE only those that overlap the box of a model that moves.
+class GzOdeCollisionGroup : public OdeCollisionGroup
+{
+  /// \brief Constructor
+  public: using OdeCollisionGroup::OdeCollisionGroup;
+
+  public: using OdeCollisionGroup::getOdeSpaceId;
+
+  /// \brief Send to ODE the poses it needs, and enable only the geoms that
+  /// move and the static ones near them.
+  public: void EnableNearby();
+
+  /// \brief Enable every geom: raycasts and the checks without the filter
+  /// need them all.
+  public: void EnableAll();
+
+  // Documentation inherited
+  protected: void removeCollisionObjectFromEngine(
+      CollisionObject *_object) override
+  {
+    this->Forget();
+    OdeCollisionGroup::removeCollisionObjectFromEngine(_object);
+  }
+
+  // Documentation inherited
+  protected: void removeAllCollisionObjectsFromEngine() override
+  {
+    this->Forget();
+    OdeCollisionGroup::removeAllCollisionObjectsFromEngine();
+  }
+
+  /// \brief An axis aligned box as ODE's: min x, max x, min y, max y, min z
+  /// and max z
+  private: using Box = std::array<dReal, 6>;
+
+  /// \brief An object of the group
+  private: struct Item
+  {
+    /// \brief The object
+    GzOdeCollisionObject *object;
+
+    /// \brief Its place in `boxes` and `poses` if it is static, else that of
+    /// its model in `movingBoxes`
+    std::size_t index;
+
+    /// \brief Whether its model is static
+    bool isStatic;
+  };
+
+  /// \brief Enable every geom and forget the objects, before one is removed.
+  /// One that is added shows in the size of the group.
+  private: void Forget()
+  {
+    this->EnableAll();
+    this->items.clear();
+    this->bodies.clear();
+  }
+
+  /// \brief Sort the objects of the group into static and moving, and send
+  /// all their poses to ODE.
+  private: void Classify();
+
+  /// \brief Whether the objects are sorted, and none changed since
+  /// \return False if they have to be sorted
+  private: bool Classified() const;
+
+  /// \brief Whether something that moves is near a box
+  /// \param[in] _box The box
+  /// \return True if it overlaps the box of a moving model
+  private: bool Nearby(const Box &_box) const;
+
+  /// \brief The objects, in the order of the group. Empty when they have to be
+  /// classified.
+  private: std::vector<Item> items;
+
+  /// \brief The bodies of the objects, and whether their model is static
+  private: std::vector<std::pair<const dynamics::BodyNode *, bool>> bodies;
+
+  /// \brief The bounding boxes of the static objects
+  private: std::vector<Box> boxes;
+
+  /// \brief The poses of the static objects those boxes are for
+  private: std::vector<Eigen::Isometry3d,
+      Eigen::aligned_allocator<Eigen::Isometry3d>> poses;
+
+  /// \brief The bounding box of each model that moves
+  private: std::vector<Box> movingBoxes;
+
+  /// \brief Whether a geom is disabled
+  private: bool anyDisabled{false};
+};
+
+/////////////////////////////////////////////////
+void GzOdeCollisionGroup::EnableAll()
+{
+  if (!this->anyDisabled)
+    return;
+  for (const auto &item : this->items)
+    dGeomEnable(item.object->Geom());
+  this->anyDisabled = false;
+}
+
+/////////////////////////////////////////////////
+bool GzOdeCollisionGroup::Classified() const
+{
+  // A model can be made static, or movable, at any time
+  return this->items.size() == this->mObjectInfoList.size() &&
+      std::all_of(this->bodies.begin(), this->bodies.end(),
+      [](const auto &_body)
+      {
+        return _body.first->getSkeleton()->isMobile() != _body.second;
+      });
+}
+
+/////////////////////////////////////////////////
+void GzOdeCollisionGroup::Classify()
+{
+  this->Forget();
+  this->boxes.clear();
+  this->poses.clear();
+  std::unordered_set<const dynamics::BodyNode *> seen;
+  std::unordered_map<const dynamics::Skeleton *, std::size_t> moving;
+  for (const auto &info : this->mObjectInfoList)
+  {
+    auto *object = static_cast<GzOdeCollisionObject *>(info->mObject.get());
+    const auto *node = object->getShapeFrame()->asShapeNode();
+    // The frames without a body, if any, are taken as one model that moves
+    const dynamics::Skeleton *model = nullptr;
+    bool isStatic = false;
+    if (node)
+    {
+      const auto body = node->getBodyNodePtr();
+      model = body->getSkeleton().get();
+      isStatic = !model->isMobile();
+      if (seen.insert(body.get()).second)
+        this->bodies.emplace_back(body.get(), isStatic);
+    }
+    object->SendPose();
+    if (isStatic)
+    {
+      this->items.push_back({object, this->boxes.size(), true});
+      this->poses.push_back(object->getTransform());
+      dGeomGetAABB(object->Geom(), this->boxes.emplace_back().data());
+    }
+    else
+    {
+      const auto index = moving.emplace(model, moving.size()).first->second;
+      this->items.push_back({object, index, false});
+    }
+  }
+  this->movingBoxes.resize(moving.size());
+}
+
+/////////////////////////////////////////////////
+bool GzOdeCollisionGroup::Nearby(const Box &_box) const
+{
+  return std::any_of(this->movingBoxes.begin(), this->movingBoxes.end(),
+      [&](const Box &_moving)
+      {
+        return _box[0] <= _moving[1] && _moving[0] <= _box[1] &&
+            _box[2] <= _moving[3] && _moving[2] <= _box[3] &&
+            _box[4] <= _moving[5] && _moving[4] <= _box[5];
+      });
+}
+
+/////////////////////////////////////////////////
+void GzOdeCollisionGroup::EnableNearby()
+{
+  if (!this->Classified())
+  {
+    // Check every geom this time. ODE's list has the ones added since the last
+    // check in an order of their own, and this way it stays the same.
+    this->Classify();
+    return;
+  }
+
+  const dReal inf = std::numeric_limits<dReal>::infinity();
+  this->movingBoxes.assign(
+      this->movingBoxes.size(), {inf, -inf, inf, -inf, inf, -inf});
+  for (const auto &item : this->items)
+  {
+    if (item.isStatic)
+    {
+      // A static model only moves when the user moves it
+      const auto &pose = item.object->getTransform();
+      if (pose.matrix() != this->poses[item.index].matrix())
+      {
+        this->poses[item.index] = pose;
+        item.object->SendPose();
+        dGeomGetAABB(item.object->Geom(), this->boxes[item.index].data());
+      }
+      continue;
+    }
+    Box box;
+    item.object->SendPose();
+    dGeomGetAABB(item.object->Geom(), box.data());
+    auto &model = this->movingBoxes[item.index];
+    for (std::size_t i = 0; i < box.size(); i += 2)
+    {
+      model[i] = std::min(model[i], box[i]);
+      model[i + 1] = std::max(model[i + 1], box[i + 1]);
+    }
+  }
+
+  // The order of the contacts, which the solver depends on, is that of ODE's
+  // list. When every pose is sent the list ends up in the inverse order of the
+  // group, as each geom that moves goes first. Adding the enabled geoms again
+  // leaves them in that same order. They have to be marked as moved too, as
+  // ODE stops looking at its list at the first geom that did not.
+  this->anyDisabled = false;
+  for (const auto &item : this->items)
+  {
+    const dGeomID geom = item.object->Geom();
+    if (item.isStatic)
+    {
+      if (!this->Nearby(this->boxes[item.index]))
+      {
+        dGeomDisable(geom);
+        this->anyDisabled = true;
+        continue;
+      }
+      dGeomEnable(geom);
+      item.object->SendPose();
+    }
+    dSpaceRemove(this->mSpaceId, geom);
+    dSpaceAdd(this->mSpaceId, geom);
+  }
+}
+
+/////////////////////////////////////////////////
 std::unique_ptr<CollisionGroup> GzOdeCollisionDetector::createCollisionGroup()
 {
   return std::make_unique<GzOdeCollisionGroup>(shared_from_this());
@@ -171,9 +450,30 @@ bool GzOdeCollisionDetector::collide(
     const CollisionOption &_option,
     CollisionResult *_result)
 {
+  auto *group = static_cast<GzOdeCollisionGroup *>(_group);
+  // Only this filter ignores the pairs of static models
+  if (dynamic_cast<const BodyNodeCollisionFilter *>(
+      _option.collisionFilter.get()))
+  {
+    group->EnableNearby();
+    this->posesSent = true;
+  }
+  else
+  {
+    group->EnableAll();
+  }
   bool ret = OdeCollisionDetector::collide(_group, _option, _result);
+  this->posesSent = false;
   this->LimitCollisionPairMaxContacts(_result);
   return ret;
+}
+
+/////////////////////////////////////////////////
+std::unique_ptr<CollisionObject> GzOdeCollisionDetector::createCollisionObject(
+    const dynamics::ShapeFrame *_shapeFrame)
+{
+  return std::make_unique<GzOdeCollisionObject>(
+      this, _shapeFrame, this->posesSent);
 }
 
 /////////////////////////////////////////////////
@@ -183,6 +483,8 @@ bool GzOdeCollisionDetector::collide(
     const CollisionOption &_option,
     CollisionResult *_result)
 {
+  static_cast<GzOdeCollisionGroup *>(_group1)->EnableAll();
+  static_cast<GzOdeCollisionGroup *>(_group2)->EnableAll();
   bool ret = OdeCollisionDetector::collide(_group1, _group2, _option, _result);
   this->LimitCollisionPairMaxContacts(_result);
   return ret;
@@ -324,6 +626,7 @@ bool GzOdeCollisionDetector::raycast(
   }
 
   auto odeGroup = static_cast<GzOdeCollisionGroup *>(group);
+  odeGroup->EnableAll();
   const dSpaceID spaceId = odeGroup->getOdeSpaceId();
 
   const dGeomID rayId = dCreateRay(nullptr, 1.0);
@@ -343,6 +646,7 @@ bool GzOdeCollisionDetector::BatchRaycast(
       std::vector<GzRayResult> &_results) const
 {
   auto odeGroup = static_cast<GzOdeCollisionGroup *>(_group);
+  odeGroup->EnableAll();
   const dSpaceID spaceId = odeGroup->getOdeSpaceId();
 
   const dGeomID rayId = dCreateRay(nullptr, 1.0);
