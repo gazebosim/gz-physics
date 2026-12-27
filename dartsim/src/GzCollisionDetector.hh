@@ -31,6 +31,7 @@
 
 #include <gz/physics/FeaturePolicy.hh>
 #include <gz/physics/GetBatchRayIntersection.hh>
+#include <gz/physics/dartsim-plugin/Export.hh>
 
 namespace dart {
 namespace collision {
@@ -87,7 +88,7 @@ class GzCollisionDetector
       std::numeric_limits<std::size_t>::max();
 };
 
-class GzOdeCollisionDetector :
+class GZ_PHYSICS_DARTSIM_PLUGIN_VISIBLE GzOdeCollisionDetector :
     public dart::collision::OdeCollisionDetector,
     public dart::collision::GzCollisionDetector
 {
@@ -132,6 +133,14 @@ class GzOdeCollisionDetector :
 
   /// Constructor
   protected: GzOdeCollisionDetector();
+
+  // Documentation inherited
+  protected: std::unique_ptr<CollisionObject> createCollisionObject(
+      const dynamics::ShapeFrame *_shapeFrame) override;
+
+  /// \brief True while the poses of the group being checked have already been
+  /// sent to ODE
+  private: bool posesSent{false};
 
   private: static Registrar<GzOdeCollisionDetector> mRegistrar;
 };
