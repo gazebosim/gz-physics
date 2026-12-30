@@ -899,6 +899,10 @@ TYPED_TEST(EntityIndexTest, IndexWithinParent)
 {
   for (const std::string &name : this->pluginNames)
   {
+#ifdef _WIN32
+    // See https://github.com/gazebosim/gz-physics/issues/483
+    CHECK_UNSUPPORTED_ENGINE(name, "bullet")
+#endif
     gz::plugin::PluginPtr plugin = this->loader.Instantiate(name);
 
     auto engine =
