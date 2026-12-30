@@ -17,6 +17,7 @@
 
 #include <btBulletDynamicsCommon.h>
 
+#include <iterator>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -169,7 +170,8 @@ std::size_t EntityManagementFeatures::GetWorldIndex(
       "with " + std::to_string(this->worlds.size()) + " worlds");
   }
 
-  return *it;
+  return static_cast<std::size_t>(
+      std::distance(this->worldsByIndex.begin(), it));
 }
 
 Identity EntityManagementFeatures::GetEngineOfWorld(const Identity &) const
@@ -225,7 +227,8 @@ std::size_t EntityManagementFeatures::GetModelIndex(
           "world [" + std::to_string(model->world.id) + "]");
   }
 
-  return *it;
+  return static_cast<std::size_t>(
+      std::distance(world->models.begin(), it));
 }
 
 Identity EntityManagementFeatures::GetWorldOfModel(
@@ -320,7 +323,8 @@ std::size_t EntityManagementFeatures::GetLinkIndex(
           "model [" + std::to_string(link->model.id) + "]");
   }
 
-  return *it;
+  return static_cast<std::size_t>(
+      std::distance(model->links.begin(), it));
 }
 
 Identity EntityManagementFeatures::GetModelOfLink(
@@ -389,7 +393,8 @@ std::size_t EntityManagementFeatures::GetJointIndex(
           "model [" + std::to_string(parentLink->model.id) + "]");
   }
 
-  return *it;
+  return static_cast<std::size_t>(
+      std::distance(model->joints.begin(), it));
 }
 
 Identity EntityManagementFeatures::GetModelOfJoint(
@@ -420,7 +425,8 @@ std::size_t EntityManagementFeatures::GetShapeIndex(
           "link [" + std::to_string(shape->link.id) + "]");
   }
 
-  return *it;
+  return static_cast<std::size_t>(
+      std::distance(link->shapes.begin(), it));
 }
 
 Identity EntityManagementFeatures::GetLinkOfShape(
