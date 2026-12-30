@@ -339,12 +339,8 @@ Identity EntityManagementFeatures::GetShape(
     const Identity &_linkID, std::size_t shapeIndex) const
 {
   const auto link = this->ReferenceInterface<LinkInfo>(_linkID);
-  if (link->shapes.size() >= shapeIndex)
-  {
-    throw std::runtime_error(
-          "Link [" + std::to_string(_linkID.id) + "] cannot be found in "
-          "model [" + std::to_string(link->model.id) + "]");
-  }
+  if (shapeIndex >= link->shapes.size())
+    return this->GenerateInvalidId();
 
   const auto shapeID = link->shapes[shapeIndex];
   return this->GenerateIdentity(shapeID, this->collisions.at(shapeID));
